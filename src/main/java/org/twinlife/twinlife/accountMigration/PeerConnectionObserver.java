@@ -161,7 +161,7 @@ abstract class PeerConnectionObserver extends DataChannelHandler implements Peer
         }
 
         long requestId = mTwinlifeImpl.newRequestId();
-        Offer offer = new Offer(false, false, false, true);
+        Offer offer = new Offer(false, false, true);
         OfferToReceive offerToReceive = new OfferToReceive(false, false, true);
 
         PushNotificationContent notificationContent = new PushNotificationContent(PushNotificationPriority.HIGH, PushNotificationOperation.PUSH_FILE);
@@ -203,7 +203,7 @@ abstract class PeerConnectionObserver extends DataChannelHandler implements Peer
             mIncomingPeerConnectionId = peerConnectionId;
         }
 
-        Offer offer = new Offer(false, false, false, true);
+        Offer offer = new Offer(false, false, true);
         OfferToReceive offerToReceive = new OfferToReceive(false, false, true);
         mPeerConnectionService.createIncomingPeerConnection(peerConnectionId, offer, offerToReceive,
                 this, this, (ErrorCode errorCode, UUID id) -> {

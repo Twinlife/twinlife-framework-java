@@ -140,16 +140,16 @@ public class Transaction implements Closeable {
      *
      * @param tablename the database table to delete.
      * @param list the list of row ids to remove.
-     * @return
-     * @throws DatabaseException
+     * @return the number of rows deleted.
+     * @throws DatabaseException raised if some database error occurred.
      */
     public int deleteWithList(@NonNull String tablename, @NonNull List<Long> list) throws DatabaseException {
 
-        start();
+        int count = 0;
         for (Long id : list) {
-            deleteWithId(tablename, id);
+            count += deleteWithId(tablename, id);
         }
-        return 0;
+        return count;
     }
 
     /**
@@ -275,15 +275,12 @@ public class Transaction implements Closeable {
                             final long sequenceId = (maxId == null ? increment : increment + maxId + 1);
                             values.put(Columns.NAME, name);
                             values.put(Columns.ID, sequenceId);
-                            try {
-                                mDatabase.insertOrThrow(Tables.SEQUENCE, null, values);
-                                allocator.next = (maxId == null ? 1 : maxId + 1);
-                                allocator.last = sequenceId;
-                                return allocator.next++;
 
-                            } catch (DatabaseException exception) {
-                                Log.e(LOG_TAG, "Insert failed", exception);
-                            }
+                            // Propagate the error: retrying the insert would loop forever (ex: disk full).
+                            mDatabase.insertOrThrow(Tables.SEQUENCE, null, values);
+                            allocator.next = (maxId == null ? 1 : maxId + 1);
+                            allocator.last = sequenceId;
+                            return allocator.next++;
                         }
                     }
                 }
@@ -312,51 +309,18 @@ public class Transaction implements Closeable {
      * Delete the object from its associated database table and remove it from the cache.
      *
      * @param object the object to delete.
+     * @throws DatabaseException raised if some database error occurred.
      */
-    public void deleteObject(@NonNull DatabaseObject object) {
+    public void deleteObject(@NonNull DatabaseObject object) throws DatabaseException {
         if (DEBUG) {
             Log.d(LOG_TAG, "deleteObject: object=" + object);
         }
 
-        try {
-            final DatabaseIdentifier id = object.getDatabaseId();
-            String tablename = Tables.getTable(id.getKind());
-            if (tablename != null) {
-                synchronized (mDatabaseService) {
-                    mDatabase.delete(tablename, "id=?", new Object[]{id.getId()});
-                    mDatabaseService.evictCache(id);
-                }
-            }
-        } catch (DatabaseException exception) {
-            // mService.onDatabaseException(exception);
-        }
-    }
-
-    /**
-     * Delete from the database table the object with the given uuid.
-     * The object is also removed from the cache if it was present.
-     *
-     * @param uuid the object uuid
-     * @param kind the database table.
-     */
-    public void deleteObjectTable(@NonNull UUID uuid, @NonNull DatabaseTable kind) {
-        if (DEBUG) {
-            Log.d(LOG_TAG, "deleteObjectTable: uuid=" + kind);
-        }
-
-        try {
-            String tablename = Tables.getTable(kind);
-            if (tablename != null) {
-                synchronized (mDatabaseService) {
-                    mDatabase.delete(tablename, "uuid=?", new Object[]{uuid.toString()});
-                    DatabaseObject object = mDatabaseService.getCache(uuid);
-                    if (object != null) {
-                        mDatabaseService.evictCache(object.getDatabaseId());
-                    }
-                }
-            }
-        } catch (DatabaseException exception) {
-            // mService.onDatabaseException(exception);
+        final DatabaseIdentifier id = object.getDatabaseId();
+        final String tablename = Tables.getTable(id.getKind());
+        if (tablename != null) {
+            deleteWithId(tablename, id.getId());
+            mDatabaseService.evictCache(id);
         }
     }
 

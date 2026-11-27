@@ -395,6 +395,51 @@ public class CryptoServiceImpl extends BaseServiceImpl<CryptoService.ServiceObse
         }
     }
 
+    @Override
+    @Nullable
+    public byte[] signRaw(@NonNull TwincodeOutbound twincodeOutbound, @NonNull byte[] content) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "signRaw: twincodeOutbound=" + twincodeOutbound);
+        }
+
+        if (!isServiceOn()) {
+            return null;
+        }
+
+        final KeyInfo keyInfo = mServiceProvider.loadTwincodeKey(twincodeOutbound);
+        if (keyInfo == null) {
+            return null;
+        }
+        try {
+            // Only Ed25519 keys produce a signature that standard verifiers can check.
+            if (keyInfo.getSigningKind() != CryptoKey.Kind.ED25519) {
+                return null;
+            }
+
+            final CryptoKey signingKey = keyInfo.getSigningPrivateKey();
+            if (signingKey == null) {
+                return null;
+            }
+
+            // Pure Ed25519 over the content: no envelope, no pre-hash.
+            final byte[] signature = new byte[CryptoKey.MAX_SIG_LENGTH];
+            final int len = signingKey.sign(content, signature, false);
+            if (len <= 0) {
+                return null;
+            }
+            return Arrays.copyOf(signature, len);
+
+        } catch (Exception exception) {
+            if (Logger.ERROR) {
+                Logger.exception(LOG_TAG, exception, "signRaw", exception.getMessage());
+            }
+            return null;
+
+        } finally {
+            keyInfo.dispose();
+        }
+    }
+
     /**
      * Sign the content with the twincode private signing key.
      *
@@ -510,6 +555,38 @@ public class CryptoServiceImpl extends BaseServiceImpl<CryptoService.ServiceObse
         final KeyInfo keyInfo = new KeyInfo(0, KeyInfo.KEY_TYPE_25519, publicKey.asBytes(), null, 0, 0, null);
         try {
             return verifyContent(keyId, keyInfo, content, signature, false);
+
+        } finally {
+            keyInfo.dispose();
+        }
+    }
+
+    @Override
+    @NonNull
+    public ErrorCode verifyRaw(@NonNull PublicKeyData publicKey, @NonNull byte[] content, @NonNull byte[] signature) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "verifyRaw: publicKey=" + publicKey);
+        }
+
+        if (!isServiceOn()) {
+            return ErrorCode.SERVICE_UNAVAILABLE;
+        }
+
+        final KeyInfo keyInfo = new KeyInfo(0, KeyInfo.KEY_TYPE_25519, publicKey.asBytes(), null, 0, 0, null);
+        try {
+            final CryptoKey crypto = keyInfo.getSigningPublicKey();
+            if (crypto == null || keyInfo.getSigningKind() != CryptoKey.Kind.ED25519) {
+                return ErrorCode.INVALID_PUBLIC_KEY;
+            }
+
+            // Pure Ed25519 over the content: no envelope, no pre-hash.
+            return crypto.verify(content, signature, false) == 1 ? ErrorCode.SUCCESS : ErrorCode.BAD_SIGNATURE;
+
+        } catch (Exception exception) {
+            if (Logger.ERROR) {
+                Logger.exception(LOG_TAG, exception, "verifyRaw", exception.getMessage());
+            }
+            return ErrorCode.LIBRARY_ERROR;
 
         } finally {
             keyInfo.dispose();
@@ -1093,7 +1170,6 @@ public class CryptoServiceImpl extends BaseServiceImpl<CryptoService.ServiceObse
     private static final int ENCRYPT_VERSION_X25519 = 2;
     private static final int SIGNATURE_VERSION_ECDSA = 1;
     private static final int SIGNATURE_VERSION_ED25519 = 2;
-    private static final int MAX_ATTRIBUTES = 64;
     private static final String[] PREDEFINED_LIST = {
             Twincode.NAME,
             Twincode.DESCRIPTION,
@@ -1274,7 +1350,7 @@ public class CryptoServiceImpl extends BaseServiceImpl<CryptoService.ServiceObse
             final byte[] avatarSha = decoder.readOptionalBytes(null);
             final byte[] encryptionPubKey = decoder.readOptionalBytes(null);
             int attributeCount = decoder.readInt();
-            if (attributeCount < 0 || attributeCount > MAX_ATTRIBUTES) {
+            if (attributeCount < 0 || attributeCount > Twincode.MAX_ATTRIBUTE_COUNT) {
                 return VerifyResult.error(ErrorCode.BAD_SIGNATURE_FORMAT);
             }
 

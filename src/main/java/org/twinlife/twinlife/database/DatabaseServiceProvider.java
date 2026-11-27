@@ -1,10 +1,11 @@
 /*
- *  Copyright (c) 2014-2024 twinlife SA.
+ *  Copyright (c) 2014-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 package org.twinlife.twinlife.database;
@@ -12,12 +13,10 @@ package org.twinlife.twinlife.database;
 import androidx.annotation.NonNull;
 import android.util.Log;
 
-import org.twinlife.twinlife.BaseServiceImpl;
 import org.twinlife.twinlife.DatabaseException;
 import org.twinlife.twinlife.DatabaseObject;
+import org.twinlife.twinlife.DatabaseService;
 import org.twinlife.twinlife.DatabaseTable;
-
-import java.util.UUID;
 
 /**
  * Database service provider helper class.
@@ -32,21 +31,26 @@ public class DatabaseServiceProvider {
     protected final String mCreateTable;
     @NonNull
     protected final DatabaseTable mTable;
-    protected final BaseServiceImpl<?> mService;
+    @NonNull
+    protected final DatabaseService.Observer mObserver;
 
-    protected DatabaseServiceProvider(@NonNull BaseServiceImpl<?> service,
-                                      @NonNull DatabaseServiceImpl database,
+    protected DatabaseServiceProvider(@NonNull DatabaseService.Observer observer,
+                                      @NonNull DatabaseService database,
                                       @NonNull String sqlCreate,
                                       @NonNull DatabaseTable primaryTable) {
         if (DEBUG) {
             Log.d(LOG_TAG, "DatabaseServiceProvider: database=" + database);
         }
 
-        mService = service;
-        mDatabase = database;
+        if (!(database instanceof DatabaseServiceImpl)) {
+            throw new IllegalArgumentException("database must be an instance of DatabaseServiceImpl");
+        }
+
+        mObserver = observer;
+        mDatabase = (DatabaseServiceImpl) database;
         mCreateTable = sqlCreate;
         mTable = primaryTable;
-        database.addServiceProvider(this);
+        mDatabase.addServiceProvider(this);
     }
 
     protected void onCreate(@NonNull Transaction transaction) throws DatabaseException {
@@ -110,26 +114,7 @@ public class DatabaseServiceProvider {
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
-        }
-    }
-
-    /**
-     * Delete the object knowing the UUID.
-     *
-     * @param objectId the object id to delete.
-     */
-    public void deleteUUID(@NonNull UUID objectId) {
-        if (DEBUG) {
-            Log.d(LOG_TAG, "deleteUUID: objectId=" + objectId);
-        }
-
-        try (Transaction transaction = newTransaction()) {
-            transaction.deleteObjectTable(objectId, DatabaseTable.TABLE_TWINCODE_OUTBOUND);
-            transaction.commit();
-
-        } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
         }
     }
 }

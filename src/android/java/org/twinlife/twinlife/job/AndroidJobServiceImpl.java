@@ -489,22 +489,26 @@ public abstract class AndroidJobServiceImpl implements JobService {
         }
 
         synchronized (this) {
-            if (priority == originalPriority) {
-                mFCMCount++;
-            } else {
-                mFCMDowngradeCount++;
+            final long now = System.currentTimeMillis();
+            final boolean isPush = priority >= 0;
+            if (isPush) {
+                if (priority == originalPriority) {
+                    mFCMCount++;
+                } else {
+                    mFCMDowngradeCount++;
+                }
+                if (now > sentTime && sentTime > 0) {
+                    mFCMTotalDelay += now - sentTime;
+                }
             }
-            long now = System.currentTimeMillis();
-            if (now > sentTime && sentTime > 0) {
-                mFCMTotalDelay += now - sentTime;
-            }
+
             mForegroundServiceRunning = true;
             mForegroundServiceStartTime = now;
             if (INFO) {
                 Log.i(LOG_TAG, "startForeground in state " + mApplicationState + " for " + delay + " ms");
             }
             if (mApplicationState != ApplicationState.FOREGROUND && mApplicationState != ApplicationState.WAKEUP_ALARM) {
-                mApplicationState = ApplicationState.WAKEUP_PUSH;
+                mApplicationState = isPush ? ApplicationState.WAKEUP_PUSH : ApplicationState.BACKGROUND;
             }
 
             // If we have a FOREGROUND priority job, schedule it immediately.
@@ -599,7 +603,6 @@ public abstract class AndroidJobServiceImpl implements JobService {
 
     /**
      * Schedule a job to be executed sometimes in the future and after the specified delay.
-     *
      * Times are in MILLISECONDS.
      *
      * @param work  the work to execute.
@@ -614,7 +617,6 @@ public abstract class AndroidJobServiceImpl implements JobService {
 
     /**
      * Allocate a network lock to try keeping the service alive.
-     *
      * When the network lock is not needed anymore, its `release` operation must be called.
      *
      * @return the network lock instance.
@@ -652,7 +654,6 @@ public abstract class AndroidJobServiceImpl implements JobService {
 
     /**
      * Allocate a processing lock to tell the system we need the CPU.
-     *
      * When the processing lock is not needed anymore, its `release` operation must be called.
      *
      * @return the processing lock instance.
@@ -682,7 +683,6 @@ public abstract class AndroidJobServiceImpl implements JobService {
 
     /**
      * Allocate an interactive lock to tell activate the screen and tell the system we need the CPU.
-     *
      * When the interactive lock is not needed anymore, its `release` operation must be called.
      *
      * @return the interactive lock instance.
@@ -1105,11 +1105,30 @@ public abstract class AndroidJobServiceImpl implements JobService {
 
         // Disconnect from Twinlife server if there is no need to be connected.
         if (mustDisconnect) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hasPush()) {
+                if (INFO) {
+                    Log.i(LOG_TAG, "stopForegroundService decide to disconnect in state=" + mApplicationState + " voipLock=" + mVoIPLockCount);
+                }
+
+                if (disconnect()) {
+                    return;
+                }
+            }
             if (INFO) {
-                Log.i(LOG_TAG, "stopForegroundService decide to disconnect in state=" + mApplicationState + " voipLock=" + mVoIPLockCount);
+                Log.i(LOG_TAG, "stopForegroundService should disconnect but keeps connection in state=" + mApplicationState + " voipLock=" + mVoIPLockCount);
             }
 
-            disconnect();
+            if (stopJob != null) {
+                // No disconnect task will consume the stop job: clear it unless a new foreground
+                // service was started in between, so that it is not executed a second time later.
+                synchronized (this) {
+                    if (mForegroundServiceStopJob == stopJob) {
+                        mForegroundServiceStopJob = null;
+                    }
+                }
+                stopJob.run();
+            }
+
         } else if (stopJob != null) {
             if (INFO) {
                 Log.i(LOG_TAG, "stopForegroundService executes stop foreground job in state=" + mApplicationState + " voipLock=" + mVoIPLockCount);
@@ -1122,67 +1141,62 @@ public abstract class AndroidJobServiceImpl implements JobService {
 
     /**
      * Disconnect from Twinlife server if there is no need to be connected.
+     * @return true if we handled the disconnect and false if disconnection is not scheduled.
      */
-    private void disconnect() {
+    private boolean disconnect() {
         if (DEBUG) {
             Log.d(LOG_TAG, "disconnect");
         }
 
         final TwinlifeContextImpl twinlifeContext = (TwinlifeContextImpl) mTwinlifeContext;
-        if (twinlifeContext != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hasPush()) {
-            if (mDisconnectTask != null) {
-                mDisconnectTask.cancel(false);
-            }
+        if (twinlifeContext == null) {
+            return false;
+        }
 
-            // Android O introduced restrictions on starting foreground services
-            // which prevents us from processing incoming calls reliably.
-            // So we disconnect from the server a few seconds after entering background,
-            // this way the device will receive a firebase push which can start the service without
-            // hitting these restrictions.
-            mDisconnectTask = mExecutor.schedule(() -> {
-                ForegroundServiceJobImpl stopJob;
-                synchronized (this) {
-                    mDisconnectTask = null;
-                    // Be careful: if a VoIP call is in progress, do not disconnect!
-                    if (mApplicationState == ApplicationState.FOREGROUND || mVoIPLockCount > 0) {
-                        return;
-                    }
-                    mApplicationState = ApplicationState.SUSPENDED;
-                    stopJob = mForegroundServiceStopJob;
-                    mForegroundServiceStopJob = null;
-                }
-                if (INFO) {
-                    Log.i(LOG_TAG, "Disconnecting state " + mApplicationState);
-                }
+        if (mDisconnectTask != null) {
+            mDisconnectTask.cancel(false);
+        }
 
-                // Suspend the service and the opened P2P data connections.
-                twinlifeContext.suspend();
-
-                // Give 500ms to close and disconnect from the server.
-                mExecutor.schedule(() -> {
-                    twinlifeContext.disconnect();
-                    if (stopJob != null) {
-                        stopJob.run();
-                    }
-
-                    // In the SUSPENDED state, we must not try to skip the disconnection, but instead
-                    // re-connect immediately if we received a push in between.
-                    if (mApplicationState != ApplicationState.SUSPENDED) {
-                        twinlifeContext.connect();
-                    }
-                }, STOP_FOREGROUND_DISCONNECT_DELAY, TimeUnit.MILLISECONDS);
-
-            }, STOP_FOREGROUND_DISCONNECT_DELAY, TimeUnit.MILLISECONDS);
-        } else {
+        // Android O introduced restrictions on starting foreground services
+        // which prevents us from processing incoming calls reliably.
+        // So we disconnect from the server a few seconds after entering background,
+        // this way the device will receive a firebase push which can start the service without
+        // hitting these restrictions.
+        mDisconnectTask = mExecutor.schedule(() -> {
             ForegroundServiceJobImpl stopJob;
             synchronized (this) {
+                mDisconnectTask = null;
+                // Be careful: if a VoIP call is in progress, do not disconnect!
+                if (mApplicationState == ApplicationState.FOREGROUND || mVoIPLockCount > 0) {
+                    return;
+                }
+                mApplicationState = ApplicationState.SUSPENDED;
                 stopJob = mForegroundServiceStopJob;
                 mForegroundServiceStopJob = null;
             }
-            if (stopJob != null) {
-                stopJob.run();
+            if (INFO) {
+                Log.i(LOG_TAG, "Disconnecting state " + mApplicationState);
             }
-        }
+
+            // Suspend the service and the opened P2P data connections.
+            twinlifeContext.suspend();
+
+            // Give 500ms to close and disconnect from the server.
+            mExecutor.schedule(() -> {
+                twinlifeContext.disconnect();
+                if (stopJob != null) {
+                    stopJob.run();
+                }
+
+                // In the SUSPENDED state, we must not try to skip the disconnection, but instead
+                // re-connect immediately if we received a push in between.
+                if (mApplicationState != ApplicationState.SUSPENDED) {
+                    twinlifeContext.connect();
+                }
+            }, STOP_FOREGROUND_DISCONNECT_DELAY, TimeUnit.MILLISECONDS);
+
+        }, STOP_FOREGROUND_DISCONNECT_DELAY, TimeUnit.MILLISECONDS);
+        return true;
     }
 
     void onEnterForeground() {

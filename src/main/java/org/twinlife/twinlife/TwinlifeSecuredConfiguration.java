@@ -162,7 +162,7 @@ class TwinlifeSecuredConfiguration {
     }
 
     @NonNull
-    public static Pair<ErrorCode, TwinlifeSecuredConfiguration> init(SerializerFactory serializerFactory, ConfigurationService configurationService, TwinlifeConfiguration twinlifeConfiguration) {
+    static Pair<ErrorCode, TwinlifeSecuredConfiguration> init(SerializerFactory serializerFactory, ConfigurationService configurationService, TwinlifeConfiguration twinlifeConfiguration) {
         if (DEBUG) {
             Log.d(LOG_TAG, "init: serializerFactory=" + serializerFactory + " twinlifeConfiguration=" + twinlifeConfiguration);
         }

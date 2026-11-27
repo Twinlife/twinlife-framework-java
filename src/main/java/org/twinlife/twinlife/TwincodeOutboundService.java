@@ -23,7 +23,7 @@ import java.util.UUID;
 @SuppressWarnings("unused")
 public interface TwincodeOutboundService extends BaseService<TwincodeOutboundService.ServiceObserver> {
 
-    String VERSION = "2.2.1";
+    String VERSION = "2.3.1";
 
     long LONG_REFRESH_PERIOD = 24 * 3600 * 1000; // 1 day (ms)
 
@@ -111,6 +111,8 @@ public interface TwincodeOutboundService extends BaseService<TwincodeOutboundSer
     void createInvitationCode(@NonNull TwincodeOutbound twincodeOutbound, int validityPeriod, @NonNull Consumer<InvitationCode> complete);
 
     void getInvitationCode(@NonNull String code, @NonNull Consumer<Pair<TwincodeOutbound, CryptoService.PublicKeyData>> complete);
+
+    void deleteInvitationCode(@NonNull String code, @NonNull Consumer<Void> complete);
 
     /**
      * Create a URI for the twincode by using the given URI prefix.

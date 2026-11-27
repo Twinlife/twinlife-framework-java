@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2018-2024 twinlife SA.
+ *  Copyright (c) 2018-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -237,7 +237,7 @@ class InvitationDescriptorImpl extends DescriptorImpl implements ConversationSer
 
     @Override
     @Nullable
-    String serialize() {
+    protected String serialize() {
         StringBuilder sb = new StringBuilder();
 
         sb.append(mGroupTwincodeId);
@@ -254,7 +254,7 @@ class InvitationDescriptorImpl extends DescriptorImpl implements ConversationSer
             sb.append(mInviterTwincodeId);
         }
         sb.append(FIELD_SEPARATOR);
-        sb.append(mName);
+        appendString(sb, mName);
         if (mPublicKey != null) {
             sb.append(FIELD_SEPARATOR);
             sb.append(mPublicKey);
@@ -262,7 +262,7 @@ class InvitationDescriptorImpl extends DescriptorImpl implements ConversationSer
         return sb.toString();
     }
 
-    long getValue() {
+    protected long getValue() {
 
         return mStatus.toInt();
     }

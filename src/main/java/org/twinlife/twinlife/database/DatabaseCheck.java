@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2023-2024 twinlife SA.
+ *  Copyright (c) 2023-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -21,14 +21,10 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * The database service that gives access to the database to other services.  There is only one instance
- * which is shared by every service (RepositoryService, TwincodeXXXService, ...).
- * - it maintains a cache of database objects to make sure we have single instance of RepositoryObject,
- *   TwincodeInbound and TwincodeOutbound,
- * - it provides helper operations to load twincodes from the database (used by several services),
- * - it provides raw query (SELECT only) methods,
- * - updating the database must be made by the Transaction class by calling `newTransaction()`,
- * - it provides the `Allocator` used by the Transaction class to allocate database identifiers.
+ * Database consistency checks used to build a technical report:
+ * - it looks for inconsistencies between the repository, conversation and twincode tables,
+ * - it dumps the repository, twincodes and keys without leaking sensitive information,
+ * - it reports some metrics about the time to send and receive messages.
  */
 class DatabaseCheck {
     private static final String LOG_TAG = "DatabaseCheck";
@@ -39,7 +35,7 @@ class DatabaseCheck {
 
     DatabaseCheck(@NonNull String name, @NonNull StringBuilder content) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "DatabaseServiceImpl");
+            Log.d(LOG_TAG, "DatabaseCheck: name=" + name);
         }
 
         mName = name;
@@ -48,7 +44,7 @@ class DatabaseCheck {
 
     DatabaseCheck(@NonNull String name, @NonNull Exception exception) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "DatabaseServiceImpl");
+            Log.d(LOG_TAG, "DatabaseCheck: name=" + name + " exception=" + exception);
         }
 
         mName = name;
@@ -153,14 +149,14 @@ class DatabaseCheck {
 
         } catch (Exception exception) {
 
-            return new DatabaseCheck(CHECK_CONVERSATION_WITH_REPOSITORY, exception);
+            return new DatabaseCheck(CHECK_ORPHANED_GROUP_CONVERSATION, exception);
         }
     }
 
     private static final String CHECK_MISSING_PEER_TWINCODE_CONVERSATION = "Missing peer twincode (PEER not found):";
 
     // Missing peer twincode in conversation
-    @NonNull
+    @Nullable
     private static DatabaseCheck checkMissingPeerTwincodeConversation(@NonNull Database database) {
         if (DEBUG) {
             Log.d(LOG_TAG, "checkMissingPeerTwincodeConversation");
@@ -510,7 +506,7 @@ class DatabaseCheck {
                 }
                 if (l2 == 32) {
                     sb.append('E');
-                } else if (l1 > 0) {
+                } else if (l2 > 0) {
                     sb.append('e');
                 } else {
                     sb.append(' ');
@@ -548,7 +544,7 @@ class DatabaseCheck {
     @Nullable
     private static DatabaseCheck dumpSecureConversations(@NonNull Database database) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "dumpTwincodeKeys");
+            Log.d(LOG_TAG, "dumpSecureConversations");
         }
 
         try (DatabaseCursor cursor = database.rawQuery("SELECT"
@@ -606,16 +602,16 @@ class DatabaseCheck {
         };
         try (DatabaseCursor cursor = database.rawQuery("SELECT"
                 + " d.cid, d.twincodeOutbound,"
-                + " SUM(CASE WHEN d.receiveDate - d.creationDate < 20000 THEN 1 ELSE 0 END),"
-                + " SUM(CASE WHEN d.receiveDate - d.creationDate < 70000 THEN 1 ELSE 0 END),"
-                + " SUM(CASE WHEN d.receiveDate - d.creationDate < 310000 THEN 1 ELSE 0 END),"
-                + " SUM(CASE WHEN d.receiveDate - d.creationDate > 310000 THEN 1 ELSE 0 END),"
-                + " SUM(CASE WHEN d.receiveDate - d.creationDate > 310000 THEN d.receiveDate - d.creationDate ELSE 0 END),"
-                + " SUM(CASE WHEN d.sendDate - d.creationDate < 20000 THEN 1 ELSE 0 END),"
-                + " SUM(CASE WHEN d.sendDate - d.creationDate < 70000 THEN 1 ELSE 0 END),"
-                + " SUM(CASE WHEN d.sendDate - d.creationDate < 310000 THEN 1 ELSE 0 END),"
-                + " SUM(CASE WHEN d.sendDate - d.creationDate > 310000 THEN 1 ELSE 0 END),"
-                + " SUM(CASE WHEN d.sendDate - d.creationDate > 310000 THEN d.sendDate - d.creationDate ELSE 0 END)"
+                + " SUM(CASE WHEN d.receiveDate > 0 AND d.receiveDate - d.creationDate < 20000 THEN 1 ELSE 0 END),"
+                + " SUM(CASE WHEN d.receiveDate > 0 AND d.receiveDate - d.creationDate < 70000 THEN 1 ELSE 0 END),"
+                + " SUM(CASE WHEN d.receiveDate > 0 AND d.receiveDate - d.creationDate < 310000 THEN 1 ELSE 0 END),"
+                + " SUM(CASE WHEN d.receiveDate > 0 AND d.receiveDate - d.creationDate >= 310000 THEN 1 ELSE 0 END),"
+                + " SUM(CASE WHEN d.receiveDate > 0 AND d.receiveDate - d.creationDate >= 310000 THEN d.receiveDate - d.creationDate ELSE 0 END),"
+                + " SUM(CASE WHEN d.sendDate > 0 AND d.sendDate - d.creationDate < 20000 THEN 1 ELSE 0 END),"
+                + " SUM(CASE WHEN d.sendDate > 0 AND d.sendDate - d.creationDate < 70000 THEN 1 ELSE 0 END),"
+                + " SUM(CASE WHEN d.sendDate > 0 AND d.sendDate - d.creationDate < 310000 THEN 1 ELSE 0 END),"
+                + " SUM(CASE WHEN d.sendDate > 0 AND d.sendDate - d.creationDate >= 310000 THEN 1 ELSE 0 END),"
+                + " SUM(CASE WHEN d.sendDate > 0 AND d.sendDate - d.creationDate >= 310000 THEN d.sendDate - d.creationDate ELSE 0 END)"
                 + " FROM descriptor AS d"
                 + " INNER JOIN conversation AS c on d.cid = c.id"
                 + " WHERE d.creationDate > ?"

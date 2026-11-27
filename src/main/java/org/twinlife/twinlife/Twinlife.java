@@ -111,7 +111,7 @@ public interface Twinlife {
     @NonNull
     File getFilesDir();
 
-    @Nullable
+    @NonNull
     File getCacheDir();
 
     @Nullable

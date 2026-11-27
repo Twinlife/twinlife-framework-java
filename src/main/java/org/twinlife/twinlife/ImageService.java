@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2020-2025 twinlife SA.
+ *  Copyright (c) 2020-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -21,7 +21,7 @@ import java.util.UUID;
 
 public interface ImageService {
 
-    String VERSION = "2.0.3";
+    String VERSION = "2.0.4";
 
     // Maximum dimension for the normal image, above that we consider this is a large image.
     int NORMAL_IMAGE_WIDTH = 1280;
@@ -76,7 +76,7 @@ public interface ImageService {
      * Create an image identifier associated with the given image and its thumbnail.
      * The image can be retrieved through `getImage`.  Once the image is saved and an identifier
      * allocated, the consumer onGet operation is called with the new image identifier.
-     * The image file is either moved to the target location or removed.
+     * The image file is copied and the caller remains responsible for removing it.
      *
      * @param imagePath the path to the file holding the image.
      * @param thumbnail the thumbnail image bitmap.
@@ -143,5 +143,13 @@ public interface ImageService {
      */
     @Nullable
     ExportedImageId getPublicImageId(@NonNull ImageId imageId);
+
+    /**
+     * Get the image ID associated with the given public image ID.
+     *
+     * @param imageId the public image ID.
+     * @return the image ID or null if the image does not exist.
+     */
+    @Nullable
     ExportedImageId getImageId(@NonNull UUID imageId);
 }

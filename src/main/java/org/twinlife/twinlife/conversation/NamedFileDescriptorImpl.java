@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2018-2023 twinlife SA.
+ *  Copyright (c) 2018-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -226,7 +226,7 @@ class NamedFileDescriptorImpl extends FileDescriptorImpl implements Conversation
         String name = extractString(args, 0, "");
         mName = name == null ? "" : name;
         mEnd = extractLong(args, 1, 0);
-        mExtension = extractString(args, 2, null);
+        mExtension = checkExtension(extractString(args, 2, null));
     }
 
     //
@@ -264,9 +264,13 @@ class NamedFileDescriptorImpl extends FileDescriptorImpl implements Conversation
 
     @Override
     @Nullable
-    String serialize() {
+    protected String serialize() {
 
-        return mName + FIELD_SEPARATOR + super.serialize();
+        final StringBuilder sb = new StringBuilder();
+        appendString(sb, mName);
+        sb.append(FIELD_SEPARATOR);
+        sb.append(super.serialize());
+        return sb.toString();
     }
 
     @Override

@@ -38,7 +38,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -98,23 +97,15 @@ class VerifyExecutor {
         setRestoreState(RestoreState.STARTING);
     }
 
-    VerifyExecutor(@NonNull BackupServiceImpl backupService, @NonNull String backupPath) {
-        mBackupService = backupService;
-        mTwinlifeImpl = backupService.getTwinlifeImpl();
-        mBackupPath = backupPath;
-        mUserPassword = new byte[0];
-        mSupportedSchemaIds = Collections.emptyList();
-    }
-
-    BackupService.ErrorCode verifyHeader() {
+    static BackupService.ErrorCode verifyHeader(@NonNull String backupPath) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "verifyHeader");
+            Log.d(LOG_TAG, "verifyHeader: backupPath=" + backupPath);
         }
 
-        File backupFile = new File(URI.create(mBackupPath));
+        File backupFile = new File(URI.create(backupPath));
 
         if (!backupFile.exists()) {
-            Log.e(LOG_TAG, "Backup file does not exist: " + mBackupPath);
+            Log.e(LOG_TAG, "Backup file does not exist: " + backupPath);
             return BackupService.ErrorCode.IO_ERROR;
         }
 
@@ -123,13 +114,13 @@ class VerifyExecutor {
             // BackupHeaderHandler.verify() always returns Present if it didn't throw.
             return BackupService.ErrorCode.SUCCESS;
         } catch (BackupService.WrongAppException e) {
-            Log.e(LOG_TAG, "Backup file " + mBackupPath + " created by wrong app", e);
+            Log.e(LOG_TAG, "Backup file " + backupPath + " created by wrong app", e);
             return BackupService.ErrorCode.WRONG_APP;
         } catch (BackupService.WrongVersionException e) {
-            Log.e(LOG_TAG, "Backup file " + mBackupPath + " created by wrong version", e);
+            Log.e(LOG_TAG, "Backup file " + backupPath + " created by wrong version", e);
             return BackupService.ErrorCode.WRONG_VERSION;
         } catch (Exception e) {
-            Log.e(LOG_TAG, "Error occurred while checking header in backup file " + mBackupPath, e);
+            Log.e(LOG_TAG, "Error occurred while checking header in backup file " + backupPath, e);
             return BackupService.ErrorCode.INVALID_FILE;
         }
     }
@@ -165,6 +156,7 @@ class VerifyExecutor {
         if (uri.getPath() == null) {
             Log.e(LOG_TAG, "Backup file path " + mBackupPath + " is invalid");
             mBackupService.onRestoreError(BackupService.ErrorCode.INVALID_FILE, ErrorCode.FILE_NOT_FOUND);
+            cancel();
             return;
         }
 
@@ -173,6 +165,7 @@ class VerifyExecutor {
         } catch (FileNotFoundException e) {
             Log.e(LOG_TAG, "Backup file path " + mBackupPath + " is invalid");
             mBackupService.onRestoreError(BackupService.ErrorCode.INVALID_FILE, ErrorCode.FILE_NOT_FOUND);
+            cancel();
             return;
         }
         mDecoder = new BinaryDecoder(mInputStream);
@@ -182,17 +175,28 @@ class VerifyExecutor {
             VerifyResult header = new BackupHeaderHandler(BackupConfig.FILE_SIGNATURE).verify(mDecoder);
             if (!(header instanceof VerifyResult.Present)) {
                 mBackupService.onRestoreError(BackupService.ErrorCode.INVALID_FILE, ErrorCode.FILE_NOT_SUPPORTED);
+                cancel();
                 return;
             }
             mBackupHeaderInfo = ((VerifyResult.Present<BackupHeaderInfo>) header).object;
-        } catch (SerializerException e) {
-            Log.e(LOG_TAG, "Couldn't decode BackupHeaderInfo", e);
+        } catch (Throwable t) {
+            Log.e(LOG_TAG, "Couldn't decode BackupHeaderInfo", t);
             mBackupService.onRestoreError(BackupService.ErrorCode.INVALID_FILE, ErrorCode.FILE_NOT_SUPPORTED);
+            cancel();
             return;
         }
 
         mTwinlifeImpl.getAccountServiceImpl().generateBackupKey(mBackupHeaderInfo.backupId, mUserPassword, mBackupHeaderInfo.salt, true, (errorCode, derivedServerKeyInfo) ->
-                executeIfNotCancelled(() -> onGenerateBackupKey(errorCode, derivedServerKeyInfo)));
+                executeIfNotCancelled(() -> {
+                    try {
+                        onGenerateBackupKey(errorCode, derivedServerKeyInfo);
+                    } catch (Throwable t) {
+                        // Make sure an unexpected error while reading the backup terminates the verify.
+                        Log.e(LOG_TAG, "Error occurred while verifying backup", t);
+                        mBackupService.onRestoreError(BackupService.ErrorCode.INVALID_FILE, ErrorCode.LIBRARY_ERROR);
+                        cancel();
+                    }
+                }));
     }
 
     private void onGenerateBackupKey(@NonNull ErrorCode errorCode, @Nullable DerivedServerKeyInfo derivedServerKeyInfo) {
@@ -240,6 +244,8 @@ class VerifyExecutor {
         if (!checkAccount()) {
             return;
         }
+
+        setRestoreState(RestoreState.RESTORE_DATA);
 
         if (!checkData()) {
             return;
@@ -400,6 +406,7 @@ class VerifyExecutor {
         }
 
         mBackupService.onTerminateVerify(report);
+        mExecutor.shutdown();
     }
 
     /**
@@ -537,9 +544,6 @@ class VerifyExecutor {
         mHandlers.put(RepositoryObjectHandler.SCHEMA_ID, new RepositoryObjectHandler(mTwinlifeImpl.getRepositoryServiceImpl(), mSupportedSchemaIds));
 
         File filesDir = mTwinlifeImpl.getFilesDir();
-        if (filesDir == null) {
-            throw new IllegalStateException("filesDir not initialized");
-        }
         mHandlers.put(ImageHandler.SCHEMA_ID, new ImageHandler(mTwinlifeImpl.getImageServiceImpl(), filesDir));
     }
 

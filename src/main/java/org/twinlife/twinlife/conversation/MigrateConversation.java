@@ -1,11 +1,12 @@
 /*
- *  Copyright (c) 2015-2025 twinlife SA.
+ *  Copyright (c) 2015-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Houssem Temanni (Houssem.Temanni@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 package org.twinlife.twinlife.conversation;
@@ -16,7 +17,6 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import org.twinlife.twinlife.BaseServiceImpl;
 import org.twinlife.twinlife.BuildConfig;
 import org.twinlife.twinlife.ConversationService.DescriptorId;
 import org.twinlife.twinlife.DatabaseCursor;
@@ -51,19 +51,17 @@ class MigrateConversation {
     private final SerializerFactory mSerializerFactory;
     private final Map<UUID, Long> mObjectMap;
     private final Map<UUID, Long> mTwincodeToConversationIdMap;
-    protected final BaseServiceImpl<?> mService;
 
-    MigrateConversation(@NonNull BaseServiceImpl<?> service, @NonNull DatabaseServiceImpl database) {
+    MigrateConversation(@NonNull SerializerFactory serializerFactory, @NonNull DatabaseServiceImpl database) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "MigrateConversation: service=" + service + " database=" + database);
+            Log.d(LOG_TAG, "MigrateConversation: serializerFactory=" + serializerFactory + " database=" + database);
         }
 
-        mService = service;
         mObjectMap = new HashMap<>();
         mTwincodeToConversationIdMap = new HashMap<>();
 
         mDatabase = database;
-        mSerializerFactory = service.getSerializerFactoryImpl();
+        mSerializerFactory = serializerFactory;
     }
 
     protected void onUpgrade(@NonNull Transaction transaction, int oldVersion, int newVersion) throws DatabaseException {
@@ -408,7 +406,7 @@ class MigrateConversation {
                         values.put(Columns.ID, id);
                         values.put(Columns.CID, cid);
                         values.put(Columns.CREATION_DATE, descriptorImpl.getCreatedTimestamp());
-                        values.put(Columns.DESCRIPTOR_TYPE, ConversationServiceProvider.fromDescriptorType(descriptorImpl.getType()));
+                        values.put(Columns.DESCRIPTOR_TYPE, descriptorImpl.getDescriptorCode());
                         values.put(Columns.SEQUENCE_ID, descriptorImpl.getSequenceId());
                         values.put(Columns.EXPIRE_TIMEOUT, descriptorImpl.getExpireTimeout());
                         values.put(Columns.FLAGS, descriptorImpl.getFlags());

@@ -28,6 +28,7 @@ import org.twinlife.twinlife.BaseServiceImpl;
 import org.twinlife.twinlife.ConfigurationService;
 import org.twinlife.twinlife.Consumer;
 import org.twinlife.twinlife.ErrorCode;
+import org.twinlife.twinlife.JobService;
 import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.Twinlife;
 import org.twinlife.twinlife.TwinlifeImpl;
@@ -41,6 +42,7 @@ import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -61,6 +63,7 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
     // The Openfire server truncates passwords to 32 chars when an account is created.
     private static final int MAX_PASSWORD_LENGTH = 32;
     private static final int AUTH_REQUEST_TIMEOUT = 16000; // 16s max to wait for an auth challenge/request.
+    private static final long PING_TIMEOUT = 10000; // 10s max to wait for the server pong before closing the connection.
 
     private static final UUID AUTH_CHALLENGE_SCHEMA_ID = UUID.fromString("91780AB7-016A-463B-9901-434E52C200AE");
     private static final UUID AUTH_REQUEST_SCHEMA_ID = UUID.fromString("BF0A6327-FD04-4DFF-998E-72253CFD91E5");
@@ -69,6 +72,8 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
     private static final UUID CHANGE_PASSWORD_SCHEMA_ID = UUID.fromString("f7295462-019e-4bd5-b830-20f98f8a9735");
     private static final UUID SUBSCRIBE_FEATURE_SCHEMA_ID = UUID.fromString("eb420020-e55a-44b0-9e9e-9922ec055407");
     private static final UUID CANCEL_FEATURE_SCHEMA_ID = UUID.fromString("0B20EF35-A5D9-45F2-9B97-C6B3D15983FA");
+    private static final UUID LIST_SUBSCRIPTIONS_SCHEMA_ID = UUID.fromString("acef0821-541e-4bd1-b0a9-4b4a2d3415c0");
+    private static final UUID GET_SUBSCRIPTION_SCHEMA_ID = UUID.fromString("03ad9ae3-ae89-44c2-85c5-9b85242f7ad4");
     private static final UUID PONG_SCHEMA_ID = UUID.fromString("fc0e491c-d91b-43c6-a25c-46d566c788b7");
     private static final UUID TERMINATE_ACCOUNT_RESTORE_SCHEMA_ID = UUID.fromString("2810fd0c-3973-41f3-912b-57872d881b2d");
     private static final UUID GENERATE_BACKUP_KEY_SCHEMA_ID = UUID.fromString("3d6cef13-f703-415c-bb5c-38459d8e32e1");
@@ -86,7 +91,9 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
     private static final UUID ON_CHANGE_PASSWORD_SCHEMA_ID = UUID.fromString("64bcd660-e13d-45c3-b953-d75a9a5bac25");
     private static final UUID ON_SUBSCRIBE_FEATURE_SCHEMA_ID = UUID.fromString("50FEC907-1D63-4617-A099-D495971930EF");
     private static final UUID ON_CANCEL_FEATURE_SCHEMA_ID = UUID.fromString("34F465EA-A459-423A-A270-2612DC72DAB4");
-    private static final UUID ON_SERVER_PING_SCHEMA_ID = UUID.fromString("fb21d934-f3b4-4432-a82f-0d5a1f17e685");
+    private static final UUID ON_LIST_SUBSCRIPTIONS_SCHEMA_ID = UUID.fromString("cb01f871-5aa0-4639-92f6-8bb3995492d6");
+    private static final UUID ON_GET_SUBSCRIPTION_SCHEMA_ID = UUID.fromString("6c2a0b6a-ba7e-4afc-a257-44025deef5fd");
+    private static final UUID PING_SCHEMA_ID = UUID.fromString("fb21d934-f3b4-4432-a82f-0d5a1f17e685");
     private static final UUID ON_GENERATE_BACKUP_KEY_SCHEMA_ID = UUID.fromString("e5ac97e6-bf8b-4054-9115-17edaee8de83");
     private static final UUID ON_GET_ALL_BACKUPS_SCHEMA_ID = UUID.fromString("088b1c90-f9ea-4d1b-8be3-00d6e9b3afe8");
     private static final UUID ON_DELETE_BACKUPS_SCHEMA_ID = UUID.fromString("ce07c381-45f1-425d-8f68-2dad60f51052");
@@ -101,8 +108,10 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_CREATE_ACCOUNT_SERIALIZER = CreateAccountIQ.createSerializer(CREATE_ACCOUNT_SCHEMA_ID, 2);
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_DELETE_ACCOUNT_SERIALIZER = DeleteAccountIQ.createSerializer(DELETE_ACCOUNT_SCHEMA_ID, 1);
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_CHANGE_PASSWORD_SERIALIZER = ChangePasswordIQ.createSerializer(CHANGE_PASSWORD_SCHEMA_ID, 1);
-    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_SUBSCRIBE_FEATURE_SERIALIZER = SubscribeFeatureIQ.createSerializer(SUBSCRIBE_FEATURE_SCHEMA_ID, 1);
-    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_CANCEL_FEATURE_SERIALIZER = CancelFeatureIQ.createSerializer(CANCEL_FEATURE_SCHEMA_ID, 1);
+    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_SUBSCRIBE_FEATURE_SERIALIZER = SubscribeFeatureIQ.createSerializer(SUBSCRIBE_FEATURE_SCHEMA_ID, 2);
+    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_CANCEL_FEATURE_SERIALIZER = CancelFeatureIQ.createSerializer(CANCEL_FEATURE_SCHEMA_ID, 2);
+    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_LIST_SUBSCRIPTIONS_SERIALIZER = ListSubscriptionPlansIQ.createSerializer(LIST_SUBSCRIPTIONS_SCHEMA_ID, 1);
+    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_GET_SUBSCRIPTION_SERIALIZER = GetSubscriptionIQ.createSerializer(GET_SUBSCRIPTION_SCHEMA_ID, 1);
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_PONG_SERIALIZER = BinaryPacketIQ.createDefaultSerializer(PONG_SCHEMA_ID, 1);
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_TERMINATE_ACCOUNT_RESTORE_SERIALIZER = TerminateAccountRestoreIQ.createSerializer(TERMINATE_ACCOUNT_RESTORE_SCHEMA_ID, 1);
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_GENERATE_BACKUP_KEY_SERIALIZER = GenerateBackupKeyIQ.createSerializer(GENERATE_BACKUP_KEY_SCHEMA_ID, 1);
@@ -118,9 +127,11 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_CREATE_ACCOUNT_SERIALIZER = OnCreateAccountIQ.createSerializer(ON_CREATE_ACCOUNT_SCHEMA_ID, 1);
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_CHANGE_PASSWORD_SERIALIZER = BinaryPacketIQ.createDefaultSerializer(ON_CHANGE_PASSWORD_SCHEMA_ID, 1);
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_DELETE_ACCOUNT_SERIALIZER = BinaryPacketIQ.createDefaultSerializer(ON_DELETE_ACCOUNT_SCHEMA_ID, 1);
-    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_SUBSCRIBE_FEATURE_SERIALIZER = OnSubscribeFeatureIQ.createSerializer(ON_SUBSCRIBE_FEATURE_SCHEMA_ID, 1);
-    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_CANCEL_FEATURE_SERIALIZER = OnSubscribeFeatureIQ.createSerializer(ON_CANCEL_FEATURE_SCHEMA_ID, 1);
-    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_SERVER_PING_SERIALIZER = BinaryPacketIQ.createDefaultSerializer(ON_SERVER_PING_SCHEMA_ID, 1);
+    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_SUBSCRIBE_FEATURE_SERIALIZER = OnGetSubscriptionIQ.createSerializer(ON_SUBSCRIBE_FEATURE_SCHEMA_ID, 2);
+    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_CANCEL_FEATURE_SERIALIZER = OnGetSubscriptionIQ.createSerializer(ON_CANCEL_FEATURE_SCHEMA_ID, 2);
+    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_LIST_SUBSCRIPTIONS_SERIALIZER = OnListSubscriptionPlansIQ.createSerializer(ON_LIST_SUBSCRIPTIONS_SCHEMA_ID, 1);
+    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_GET_SUBSCRIPTION_SERIALIZER = OnGetSubscriptionIQ.createSerializer(ON_GET_SUBSCRIPTION_SCHEMA_ID, 1);
+    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_PING_SERIALIZER = BinaryPacketIQ.createDefaultSerializer(PING_SCHEMA_ID, 1);
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_GENERATE_BACKUP_KEY_SERIALIZER = OnGenerateBackupKeyIQ.createSerializer(ON_GENERATE_BACKUP_KEY_SCHEMA_ID, 1);
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_GET_ALL_BACKUPS_SERIALIZER = OnGetAllBackupsIQ.createSerializer(ON_GET_ALL_BACKUPS_SCHEMA_ID, 1);
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_DELETE_BACKUPS_SERIALIZER = BinaryErrorPacketIQ.createSerializer(ON_DELETE_BACKUPS_SCHEMA_ID, 1);
@@ -131,8 +142,9 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_RESTORE_REQUEST_ERROR_SERIALIZER = BinaryErrorPacketIQ.createSerializer(ON_RESTORE_REQUEST_ERROR_SCHEMA_ID, 1);
 
     enum RequestKind {
-        SUBSCRIBE_REQUEST,
-        CANCEL_REQUEST,
+        SUBSCRIBE_OR_CANCEL_REQUEST,
+        LIST_SUBSCRIPTIONS_REQUEST,
+        GET_SUBSCRIPTION_REQUEST,
         DELETE_ACCOUNT_REQUEST,
         CHANGE_PASSWORD_REQUEST,
         AUTH_CHALLENGE_REQUEST,
@@ -220,6 +232,27 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
         }
     }
 
+    private static class SubscribeOrCancelFeaturePendingRequest extends ConsumerPendingRequest<Subscription> {
+
+        SubscribeOrCancelFeaturePendingRequest(@NonNull Consumer<Subscription> consumer) {
+            super(RequestKind.SUBSCRIBE_OR_CANCEL_REQUEST, consumer);
+        }
+    }
+
+    private static class ListSubscriptionsPendingRequest extends ConsumerPendingRequest<List<SubscriptionPlan>> {
+
+        ListSubscriptionsPendingRequest(@NonNull Consumer<List<SubscriptionPlan>> consumer) {
+            super(RequestKind.LIST_SUBSCRIPTIONS_REQUEST, consumer);
+        }
+    }
+
+    private static class GetSubscriptionPendingRequest extends ConsumerPendingRequest<Subscription> {
+
+        GetSubscriptionPendingRequest(@NonNull Consumer<Subscription> consumer) {
+            super(RequestKind.GET_SUBSCRIPTION_REQUEST, consumer);
+        }
+    }
+
     private static class GetAllBackupsPendingRequest extends ConsumerPendingRequest<List<BackupInfo>> {
 
         GetAllBackupsPendingRequest(@NonNull Consumer<List<BackupInfo>> consumer) {
@@ -288,6 +321,11 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
     @Nullable
     private volatile String mAuthUser;
 
+    // Ping sent by checkConnection() (protected by `this`): request id and the job to detect a missing pong.
+    private long mPingRequestId;
+    @Nullable
+    private JobService.Job mPingTimeoutJob;
+
     public AccountServiceImpl(@NonNull TwinlifeImpl service, @NonNull Connection connection,
                               @NonNull UUID applicationId, @NonNull UUID serviceId, @NonNull String apiKey, @NonNull String accessToken) {
         super(service, connection);
@@ -298,6 +336,8 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
         mSerializerFactory.addSerializer(IQ_DELETE_ACCOUNT_SERIALIZER);
         mSerializerFactory.addSerializer(IQ_SUBSCRIBE_FEATURE_SERIALIZER);
         mSerializerFactory.addSerializer(IQ_CANCEL_FEATURE_SERIALIZER);
+        mSerializerFactory.addSerializer(IQ_LIST_SUBSCRIPTIONS_SERIALIZER);
+        mSerializerFactory.addSerializer(IQ_GET_SUBSCRIPTION_SERIALIZER);
         mSerializerFactory.addSerializer(IQ_CHANGE_PASSWORD_SERIALIZER);
         mSerializerFactory.addSerializer(IQ_ON_AUTH_CHALLENGE_SERIALIZER);
         mSerializerFactory.addSerializer(IQ_ON_AUTH_REQUEST_SERIALIZER);
@@ -307,7 +347,9 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
         mSerializerFactory.addSerializer(IQ_ON_CHANGE_PASSWORD_SERIALIZER);
         mSerializerFactory.addSerializer(IQ_ON_SUBSCRIBE_FEATURE_SERIALIZER);
         mSerializerFactory.addSerializer(IQ_ON_CANCEL_FEATURE_SERIALIZER);
-        mSerializerFactory.addSerializer(IQ_ON_SERVER_PING_SERIALIZER);
+        mSerializerFactory.addSerializer(IQ_ON_LIST_SUBSCRIPTIONS_SERIALIZER);
+        mSerializerFactory.addSerializer(IQ_ON_GET_SUBSCRIPTION_SERIALIZER);
+        mSerializerFactory.addSerializer(IQ_PING_SERIALIZER);
         mSerializerFactory.addSerializer(IQ_PONG_SERIALIZER);
         mSerializerFactory.addSerializer(IQ_TERMINATE_ACCOUNT_RESTORE_SERIALIZER);
         mSerializerFactory.addSerializer(IQ_GENERATE_BACKUP_KEY_SERIALIZER);
@@ -332,7 +374,10 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
         connection.addPacketListener(IQ_ON_CHANGE_PASSWORD_SERIALIZER, this::onChangePassword);
         connection.addPacketListener(IQ_ON_SUBSCRIBE_FEATURE_SERIALIZER, this::onSubscribeFeature);
         connection.addPacketListener(IQ_ON_CANCEL_FEATURE_SERIALIZER, this::onSubscribeFeature);
-        connection.addPacketListener(IQ_ON_SERVER_PING_SERIALIZER, this::onServerPingIQ);
+        connection.addPacketListener(IQ_ON_LIST_SUBSCRIPTIONS_SERIALIZER, this::onListSubscriptions);
+        connection.addPacketListener(IQ_ON_GET_SUBSCRIPTION_SERIALIZER, this::onGetSubscription);
+        connection.addPacketListener(IQ_PING_SERIALIZER, this::onPingIQ);
+        connection.addPacketListener(IQ_PONG_SERIALIZER, this::onPongIQ);
         connection.addPacketListener(IQ_ON_GENERATE_BACKUP_KEY_SERIALIZER, this::onGenerateBackupKey);
         connection.addPacketListener(IQ_ON_GET_ALL_BACKUPS_SERIALIZER, this::onGetAllBackups);
         connection.addPacketListener(IQ_ON_DELETE_BACKUPS_SERIALIZER, this::onDeleteBackups);
@@ -438,17 +483,33 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
         }
 
         // Erase sensitive information in case an authentication has not finished.
+        final List<ConsumerPendingRequest<?>> droppedRequests = new ArrayList<>();
         synchronized (mPendingRequests) {
             for (Iterator<Map.Entry<Long, PendingRequest>> iterator = mPendingRequests.entrySet().iterator(); iterator.hasNext(); ) {
                 Map.Entry<Long, PendingRequest> entry = iterator.next();
                 if (AUTH_REQUEST_KINDS.contains(entry.getValue().requestKind)) {
                     iterator.remove();
+                    if (entry.getValue() instanceof ConsumerPendingRequest<?>) {
+                        droppedRequests.add((ConsumerPendingRequest<?>) entry.getValue());
+                    }
                 }
             }
         }
         mAuthUser = null;
 
+        // A ping sent before the disconnection will never get its pong.
+        synchronized (this) {
+            if (mPingTimeoutJob != null) {
+                mPingTimeoutJob.cancel();
+                mPingTimeoutJob = null;
+            }
+        }
+
         super.onDisconnect();
+
+        for (ConsumerPendingRequest<?> request : droppedRequests) {
+            request.consumer.onGet(ErrorCode.TWINLIFE_OFFLINE, null);
+        }
     }
 
     @Override
@@ -686,20 +747,22 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
     }
 
     @Override
-    public void subscribeFeature(long requestId, @NonNull MerchantIdentification merchantId,
-                                 @NonNull String purchaseProductId, @NonNull String purchaseToken, @NonNull String purchaseOrderId) {
+    public void subscribeFeature(@NonNull MerchantIdentification merchantId,
+                                 @NonNull String purchaseProductId, @NonNull String purchaseToken, @NonNull String purchaseOrderId,
+                                 @NonNull Consumer<Subscription> complete) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "subscribeFeature requestId=" + requestId + " merchantId=" + merchantId
+            Log.d(LOG_TAG, "subscribeFeature merchantId=" + merchantId
                     + " purchaseProductId=" + purchaseProductId + " purchaseToken=" + purchaseToken + " purchaseOrderId=" + purchaseOrderId);
         }
 
         if (!isServiceOn()) {
-
+            complete.onGet(ErrorCode.SERVICE_UNAVAILABLE, null);
             return;
         }
 
+        final long requestId = newRequestId();
         synchronized (mPendingRequests) {
-            mPendingRequests.put(requestId, RequestKind.SUBSCRIBE_REQUEST.toPendingRequest());
+            mPendingRequests.put(requestId, new SubscribeOrCancelFeaturePendingRequest(complete));
         }
 
         SubscribeFeatureIQ subscribeFeatureIQ = new SubscribeFeatureIQ(IQ_SUBSCRIBE_FEATURE_SERIALIZER, requestId, merchantId,
@@ -708,25 +771,116 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
     }
 
     @Override
-    public void cancelFeature(long requestId, @NonNull MerchantIdentification merchantId,
-                              @NonNull String purchaseToken, @NonNull String purchaseOrderId) {
+    public void cancelFeature(@NonNull MerchantIdentification merchantId,
+                              @NonNull String purchaseToken, @NonNull String purchaseOrderId,
+                              @NonNull Consumer<Subscription> complete) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "cancelFeature requestId=" + requestId + " merchantId=" + merchantId
+            Log.d(LOG_TAG, "cancelFeature merchantId=" + merchantId
                     + " purchaseToken=" + purchaseToken + " purchaseOrderId=" + purchaseOrderId);
         }
 
         if (!isServiceOn()) {
-
+            complete.onGet(ErrorCode.SERVICE_UNAVAILABLE, null);
             return;
         }
 
+        final long requestId = newRequestId();
         synchronized (mPendingRequests) {
-            mPendingRequests.put(requestId, RequestKind.CANCEL_REQUEST.toPendingRequest());
+            mPendingRequests.put(requestId, new SubscribeOrCancelFeaturePendingRequest(complete));
         }
 
+        // Note: the response is handled by onSubscribeFeature() because we have to update the local account.
         CancelFeatureIQ cancelFeatureIQ = new CancelFeatureIQ(IQ_CANCEL_FEATURE_SERIALIZER, requestId, merchantId,
                 purchaseToken, purchaseOrderId);
         sendDataPacket(cancelFeatureIQ, DEFAULT_REQUEST_TIMEOUT);
+    }
+
+    @Override
+    public void listSubscriptions(@NonNull MerchantIdentification merchant, long noteClass,
+                                  @NonNull Consumer<List<SubscriptionPlan>> complete) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "listSubscriptions merchant=" + merchant + " noteClass=" + noteClass);
+        }
+
+        if (!isServiceOn()) {
+            complete.onGet(ErrorCode.SERVICE_UNAVAILABLE, null);
+            return;
+        }
+
+        long requestId = newRequestId();
+
+        synchronized (mPendingRequests) {
+            mPendingRequests.put(requestId, new ListSubscriptionsPendingRequest(complete));
+        }
+
+        ListSubscriptionPlansIQ listSubscriptionPlansIQ = new ListSubscriptionPlansIQ(IQ_LIST_SUBSCRIPTIONS_SERIALIZER, requestId,
+                merchant, noteClass);
+        sendDataPacket(listSubscriptionPlansIQ, DEFAULT_REQUEST_TIMEOUT);
+    }
+
+    private void onListSubscriptions(@NonNull BinaryPacketIQ iq) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "onListSubscriptions: iq=" + iq);
+        }
+
+        if (!(iq instanceof OnListSubscriptionPlansIQ)) {
+            return;
+        }
+
+        OnListSubscriptionPlansIQ onListSubscriptionPlansIQ = (OnListSubscriptionPlansIQ) iq;
+
+        final long requestId = onListSubscriptionPlansIQ.getRequestId();
+        receivedIQ(requestId);
+
+        ListSubscriptionsPendingRequest pendingRequest = removePendingRequest(requestId, ListSubscriptionsPendingRequest.class);
+        if (pendingRequest == null) {
+            return;
+        }
+
+        pendingRequest.consumer.onGet(ErrorCode.SUCCESS, onListSubscriptionPlansIQ.subscriptionPlans);
+    }
+
+    @Override
+    public void getCurrentSubscription(@NonNull Consumer<Subscription> complete) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "getCurrentSubscription");
+        }
+
+        if (!isServiceOn()) {
+            complete.onGet(ErrorCode.SERVICE_UNAVAILABLE, null);
+            return;
+        }
+
+        long requestId = newRequestId();
+
+        synchronized (mPendingRequests) {
+            mPendingRequests.put(requestId, new GetSubscriptionPendingRequest(complete));
+        }
+
+        GetSubscriptionIQ getSubscriptionIQ = new GetSubscriptionIQ(IQ_GET_SUBSCRIPTION_SERIALIZER, requestId);
+        sendDataPacket(getSubscriptionIQ, DEFAULT_REQUEST_TIMEOUT);
+    }
+
+    private void onGetSubscription(@NonNull BinaryPacketIQ iq) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "onGetSubscription: iq=" + iq);
+        }
+
+        if (!(iq instanceof OnGetSubscriptionIQ)) {
+            return;
+        }
+
+        OnGetSubscriptionIQ onGetSubscriptionIQ = (OnGetSubscriptionIQ) iq;
+
+        final long requestId = onGetSubscriptionIQ.getRequestId();
+        receivedIQ(requestId);
+
+        GetSubscriptionPendingRequest pendingRequest = removePendingRequest(requestId, GetSubscriptionPendingRequest.class);
+        if (pendingRequest == null) {
+            return;
+        }
+
+        pendingRequest.consumer.onGet(ErrorCode.SUCCESS, onGetSubscriptionIQ.subscription);
     }
 
     /**
@@ -943,9 +1097,6 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
 
         receivedIQ(iq.getRequestId());
 
-        mAuthUser = null;
-        onSignOut();
-
         ConsumerPendingRequest<?> pendingRequest = removePendingRequest(iq.getRequestId(), RestoreChallengePendingRequest.class);
         if (pendingRequest == null) {
             pendingRequest = removePendingRequest(iq.getRequestId(), RestoreRequestPendingRequest.class);
@@ -1001,7 +1152,7 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
         }
 
         if (!isServiceOn()) {
-
+            onComplete.onGet(ErrorCode.SERVICE_UNAVAILABLE, null);
             return;
         }
 
@@ -1056,7 +1207,7 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
         }
 
         if (!isServiceOn()) {
-
+            onComplete.onGet(ErrorCode.SERVICE_UNAVAILABLE, null);
             return;
         }
 
@@ -1098,7 +1249,7 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
         }
 
         if (!isServiceOn()) {
-
+            onComplete.onGet(ErrorCode.SERVICE_UNAVAILABLE, null);
             return;
         }
 
@@ -1250,10 +1401,6 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
                 super.onError(requestId, iq.getErrorCode(), null);
             } else if (request instanceof ConsumerPendingRequest<?>) {
                 ((ConsumerPendingRequest<?>) request).consumer.onGet(iq.getErrorCode(), null);
-            } else {
-                for (AccountService.ServiceObserver serviceObserver : getServiceObservers()) {
-                    serviceObserver.onSubscribeUpdate(requestId, iq.getErrorCode());
-                }
             }
             return;
         }
@@ -1702,17 +1849,18 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
 
         final long requestId = iq.getRequestId();
         receivedIQ(requestId);
-        if (!(iq instanceof OnSubscribeFeatureIQ)) {
+        if (!(iq instanceof OnGetSubscriptionIQ)) {
             return;
         }
 
-        if (removePendingRequest(requestId, PendingRequest.class) == null) {
+        SubscribeOrCancelFeaturePendingRequest pendingRequest = removePendingRequest(requestId, SubscribeOrCancelFeaturePendingRequest.class);
+        if (pendingRequest == null) {
             return;
         }
 
-        final OnSubscribeFeatureIQ onSubscribeFeatureIQ = (OnSubscribeFeatureIQ) iq;
-        final ErrorCode errorCode = onSubscribeFeatureIQ.getErrorCode();
-        final String features = onSubscribeFeatureIQ.featureList;
+        final OnGetSubscriptionIQ onSubscribeFeatureIQ = (OnGetSubscriptionIQ) iq;
+        final Subscription subscription = onSubscribeFeatureIQ.subscription;
+        final String features = subscription != null ? subscription.getFeatures() : "";
 
         synchronized (this) {
             final String subscribedFeatures = mAccountSecuredConfiguration.getSubscribedFeatures();
@@ -1731,15 +1879,65 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
                 mAccountSecuredConfiguration.save(mTwinlifeImpl.getConfigurationService(), mSerializerFactory);
             }
         }
+        pendingRequest.consumer.onGet(ErrorCode.SUCCESS, subscription);
+    }
 
-        for (AccountService.ServiceObserver serviceObserver : getServiceObservers()) {
-            mTwinlifeExecutor.execute(() -> serviceObserver.onSubscribeUpdate(requestId, errorCode));
+    /**
+     * Check that the connection to the server is working: send a ping and wait for the
+     * server pong.  If the pong is not received after PING_TIMEOUT, the connection is closed
+     * so that pending requests fail and a new connection is made.  Nothing is done if a ping
+     * is already in progress.
+     */
+    public void checkConnection() {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "checkConnection");
+        }
+
+        if (!mTwinlifeImpl.isConnected()) {
+            return;
+        }
+
+        // Don't use sendDataPacket(): the short ping timeout must not replace the deadline of other pending requests.
+        final long requestId = newRequestId();
+        synchronized (this) {
+            if (mPingTimeoutJob != null) {
+                return;
+            }
+            mPingRequestId = requestId;
+            mPingTimeoutJob = mJobService.scheduleAfter("ping timeout", this::onPingTimeout,
+                    System.currentTimeMillis() + PING_TIMEOUT, JobService.Priority.CONNECT);
+        }
+
+        final BinaryPacketIQ pingIQ = new BinaryPacketIQ(IQ_PING_SERIALIZER, requestId);
+        boolean sent;
+        try {
+            final byte[] packet = pingIQ.serializeCompact(mSerializerFactory);
+            sent = mConnection.sendDataPacket(packet);
+
+        } catch (Exception exception) {
+            if (DEBUG) {
+                Log.d(LOG_TAG, "Exception", exception);
+            }
+            sent = false;
+        }
+        if (!sent) {
+            synchronized (this) {
+                if (mPingTimeoutJob != null) {
+                    mPingTimeoutJob.cancel();
+                }
+            }
+            onPingTimeout();
         }
     }
 
-    private void onServerPingIQ(@NonNull BinaryPacketIQ iq) {
+    /**
+     * Ping received from the server: reply with a pong.
+     *
+     * @param iq the ping IQ.
+     */
+    private void onPingIQ(@NonNull BinaryPacketIQ iq) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "onServerPingIQ: iq=" + iq);
+            Log.d(LOG_TAG, "onPingIQ: iq=" + iq);
         }
 
         final BinaryPacketIQ pongIQ = new BinaryPacketIQ(IQ_PONG_SERIALIZER, iq);
@@ -1752,6 +1950,46 @@ public class AccountServiceImpl extends BaseServiceImpl<AccountService.ServiceOb
                 Log.d(LOG_TAG, "Exception", exception);
             }
         }
+    }
+
+    /**
+     * Pong received from the server after checkConnection(): the connection is working.
+     *
+     * @param iq the pong IQ.
+     */
+    private void onPongIQ(@NonNull BinaryPacketIQ iq) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "onPongIQ: iq=" + iq);
+        }
+
+        synchronized (this) {
+            if (mPingTimeoutJob == null || iq.getRequestId() != mPingRequestId) {
+                return;
+            }
+            mPingTimeoutJob.cancel();
+            mPingTimeoutJob = null;
+        }
+    }
+
+    /**
+     * No pong received from the server: the connection is not working, close it.
+     */
+    private void onPingTimeout() {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "onPingTimeout");
+        }
+
+        synchronized (this) {
+            if (mPingTimeoutJob == null) {
+                return;
+            }
+            mPingTimeoutJob = null;
+        }
+
+        if (Logger.WARN) {
+            Logger.warn(LOG_TAG, "No pong received from the server, closing the connection");
+        }
+        mTwinlifeImpl.disconnect();
     }
 
     private void finishDeleteAccount(long requestId) {

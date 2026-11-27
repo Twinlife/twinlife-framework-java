@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2022-2024 twinlife SA.
+ *  Copyright (c) 2022-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -65,7 +65,7 @@ public class TriggerPendingInvocationsIQ extends BinaryPacketIQ {
             if (triggerIQ.filters == null) {
                 encoder.writeInt(0);
             } else {
-                encoder.writeInt(triggerIQ.filters.size());
+                encoder.writeLength(triggerIQ.filters.size(), 32);
                 for (String filterName : triggerIQ.filters) {
                     encoder.writeString(filterName);
                 }
@@ -80,7 +80,7 @@ public class TriggerPendingInvocationsIQ extends BinaryPacketIQ {
             BinaryPacketIQ serviceRequestIQ = (BinaryPacketIQ) super.deserialize(serializerFactory, decoder);
 
             List<String> filters = null;
-            int count = decoder.readInt();
+            int count = decoder.readLength(32);
             if (count > 0) {
                 filters = new ArrayList<>(count);
                 while (count > 0) {
@@ -101,12 +101,6 @@ public class TriggerPendingInvocationsIQ extends BinaryPacketIQ {
 
     @Nullable
     private final List<String> filters;
-
-    @Nullable
-    public List<String> getFilters() {
-
-        return filters;
-    }
 
     //
     // Override Object methods

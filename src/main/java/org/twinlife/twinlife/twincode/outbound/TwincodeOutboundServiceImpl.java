@@ -51,6 +51,7 @@ import org.twinlife.twinlife.twincode.InvocationIQ;
 import org.twinlife.twinlife.util.BinaryErrorPacketIQ;
 import org.twinlife.twinlife.util.BinaryPacketIQ;
 import org.twinlife.twinlife.util.BinaryPacketIQ.BinaryPacketIQSerializer;
+import org.twinlife.twinlife.util.Logger;
 import org.twinlife.twinlife.util.SerializerFactoryImpl;
 
 import org.twinlife.twinlife.util.Utils;
@@ -67,7 +68,8 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
 
     private static final String TWINLIFE_SERVICE = SERVICE_NAMES[BaseServiceId.TWINCODE_OUTBOUND_SERVICE_ID.ordinal()];
 
-    private static final long MIN_REFRESH_DELAY = 30 * 3600 * 1000L;
+    // Minimum delay between two refresh requests (30 mn, see Bug #4952).
+    private static final long MIN_REFRESH_DELAY = 30 * 60 * 1000L;
 
     private static final UUID GET_TWINCODE_SCHEMA_ID = UUID.fromString("4d06f636-6327-4c1d-b044-08227f4aa7cb");
     private static final UUID ON_GET_TWINCODE_SCHEMA_ID = UUID.fromString("76bdf639-65a3-41b9-9af9-87d622473d3f");
@@ -83,6 +85,8 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
     private static final UUID ON_GET_INVITATION_CODE_SCHEMA_ID = UUID.fromString("a16cf169-81dd-4a47-8787-5856f409e017");
     private static final UUID GET_ALL_TWINCODES_SCHEMA_ID = UUID.fromString("0e83785c-350e-43c4-a683-2751f7fe869b");
     private static final UUID ON_GET_ALL_TWINCODES_SCHEMA_ID = UUID.fromString("ca422038-7ae9-4dd3-829d-f8107b817f9a");
+    private static final UUID DELETE_INVITATION_CODE_SCHEMA_ID = UUID.fromString("d9fee7d3-a5e1-42ff-91bc-e6861394a5cb");
+    private static final UUID ON_DELETE_INVITATION_CODE_SCHEMA_ID = UUID.fromString("9fa5f8a7-af1c-4b45-9c20-b8febeb690ed");
 
     private static final BinaryPacketIQSerializer IQ_GET_TWINCODE_SERIALIZER = GetTwincodeIQ.createSerializer(GET_TWINCODE_SCHEMA_ID, 3);
     private static final BinaryPacketIQSerializer IQ_ON_GET_TWINCODE_SERIALIZER = OnGetTwincodeIQ.createSerializer(ON_GET_TWINCODE_SCHEMA_ID, 2);
@@ -98,6 +102,8 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
     private static final BinaryPacketIQSerializer IQ_ON_GET_INVITATION_CODE_SERIALIZER = OnGetInvitationCodeIQ.createSerializer(ON_GET_INVITATION_CODE_SCHEMA_ID, 1);
     public static final BinaryPacketIQSerializer IQ_GET_ALL_TWINCODES_SERIALIZER = BinaryPacketIQ.createDefaultSerializer(GET_ALL_TWINCODES_SCHEMA_ID, 1);
     public static final BinaryPacketIQSerializer IQ_ON_GET_ALL_TWINCODES_SERIALIZER = OnGetAllTwincodesIQ.createSerializer(ON_GET_ALL_TWINCODES_SCHEMA_ID, 1);
+    private static final BinaryPacketIQSerializer IQ_DELETE_INVITATION_CODE_SERIALIZER = GetInvitationCodeIQ.createSerializer(DELETE_INVITATION_CODE_SCHEMA_ID, 1);
+    private static final BinaryPacketIQSerializer IQ_ON_DELETE_INVITATION_CODE_SERIALIZER = BinaryPacketIQ.createDefaultSerializer(ON_DELETE_INVITATION_CODE_SCHEMA_ID, 1);
 
     private static class PendingRequest {
     }
@@ -231,6 +237,15 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
         }
     }
 
+    private static final class DeleteInvitationCodePendingRequest extends PendingRequest {
+        @NonNull
+        final Consumer<Void> complete;
+
+        DeleteInvitationCodePendingRequest(@NonNull Consumer<Void> complete) {
+            this.complete = complete;
+        }
+    }
+
     private final TwincodeOutboundServiceProvider mServiceProvider;
     private final String mServiceJid;
     private final HashMap<Long, PendingRequest> mPendingRequests = new HashMap<>();
@@ -254,6 +269,8 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
         serializerFactory.addSerializer(IQ_ON_CREATE_INVITATION_CODE_SERIALIZER);
         serializerFactory.addSerializer(IQ_GET_INVITATION_CODE_SERIALIZER);
         serializerFactory.addSerializer(IQ_ON_GET_INVITATION_CODE_SERIALIZER);
+        serializerFactory.addSerializer(IQ_DELETE_INVITATION_CODE_SERIALIZER);
+        serializerFactory.addSerializer(IQ_ON_DELETE_INVITATION_CODE_SERIALIZER);
 
         // Register the binary IQ handlers for the responses.
         connection.addPacketListener(IQ_ON_GET_TWINCODE_SERIALIZER, this::onGetTwincode);
@@ -263,6 +280,7 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
         connection.addPacketListener(IQ_ON_CREATE_INVITATION_CODE_SERIALIZER, this::onCreateInvitationCode);
         connection.addPacketListener(IQ_ON_GET_INVITATION_CODE_SERIALIZER, this::onGetInvitationCode);
         connection.addPacketListener(IQ_ON_GET_ALL_TWINCODES_SERIALIZER, this::onGetAllTwincodes);
+        connection.addPacketListener(IQ_ON_DELETE_INVITATION_CODE_SERIALIZER, this::onDeleteInvitationCode);
 
         mServiceProvider = new TwincodeOutboundServiceProvider(this, twinlifeImpl.getDatabaseService());
         mServiceJid = TWINLIFE_SERVICE + "." + connection.getDomain();
@@ -715,6 +733,20 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
         sendDataPacket(iq, DEFAULT_REQUEST_TIMEOUT);
     }
 
+    public void deleteInvitationCode(@NonNull String code, @NonNull Consumer<Void> complete) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "deleteInvitationCode: code=" + code);
+        }
+
+        final long requestId = newRequestId();
+        synchronized (mPendingRequests) {
+            mPendingRequests.put(requestId, new DeleteInvitationCodePendingRequest(complete));
+        }
+
+        final GetInvitationCodeIQ iq = new GetInvitationCodeIQ(IQ_DELETE_INVITATION_CODE_SERIALIZER, requestId, code);
+        sendDataPacket(iq, DEFAULT_REQUEST_TIMEOUT);
+    }
+
     private void createAuthenticateURI(@NonNull TwincodeOutbound twincodeOutbound,
                                        @NonNull Consumer<TwincodeURI> complete) {
         if (DEBUG) {
@@ -912,21 +944,17 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
                 complete.onGet(ErrorCode.ITEM_NOT_FOUND, null);
                 return;
             }
-            sep = path.indexOf('.');
-            if (sep < 0) {
-                complete.onGet(ErrorCode.ITEM_NOT_FOUND, null);
-                return;
-            }
-            int sep2 = path.indexOf('.', sep + 1);
-            if (sep2 < 0) {
-                complete.onGet(ErrorCode.ITEM_NOT_FOUND, null);
-                return;
-            }
             int first = 0;
             while (first < path.length() && path.charAt(first) == '/') {
                 first++;
             }
+            // The separators are searched after the leading '/' so that the indexes are relative to pubKey.
             pubKey = path.substring(first);
+            sep = pubKey.indexOf('.');
+            if (sep < 0 || pubKey.indexOf('.', sep + 1) < 0) {
+                complete.onGet(ErrorCode.ITEM_NOT_FOUND, null);
+                return;
+            }
             label = pubKey.substring(0, sep);
             twincodeId = Twincode.NOT_DEFINED;
         } else if (kind == TwincodeURI.Kind.Proxy) {
@@ -980,28 +1008,22 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
             twincodeId = Utils.toUUID(value);
             label = value;
         } else {
+            // Recognize:
+            // - https://<site>?param=<twincode> and https://<site>/?param=<twincode>
+            // - https://<site>/<twincode>.<options>
+            // - https://<site>/<twincode>.<pubkey>
+            // - https://<site>/<twincode>.<pubkey>.<options>
+            // The same format is accepted in the path and in the query parameter.
+            // We assume length(options) < 30 and length(pubkey) >= 30.
+            String param;
             if (path != null && !"/".equals(path) && !path.isEmpty()) {
                 int first = 0;
                 while (first < path.length() && path.charAt(first) == '/') {
                     first++;
                 }
-                sep = path.indexOf('.');
-                if (sep == 0) {
-                    complete.onGet(ErrorCode.BAD_REQUEST, null);
-                    return;
-                }
-                label = sep > 0 ? path.substring(first, sep) : path.substring(first);
-                twincodeId = Utils.toUUID(label);
-                if (sep > 0) {
-                    pubKey = path.substring(sep + 1);
-                    sep = pubKey.indexOf('.');
-                    if (sep > 0) {
-                        options = pubKey.substring(sep + 1);
-                        pubKey = pubKey.substring(0, sep);
-                    }
-                }
+                param = path.substring(first);
             } else {
-                String param = uri.getQueryParameter(TwincodeURI.PARAM_ID);
+                param = uri.getQueryParameter(TwincodeURI.PARAM_ID);
                 if (param == null) {
                     param = uri.getQueryParameter("id");
                 }
@@ -1009,25 +1031,25 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
                     complete.onGet(ErrorCode.ITEM_NOT_FOUND, null);
                     return;
                 }
+            }
+            sep = param.indexOf('.');
+            if (sep > 0) {
+                label = param.substring(0, sep);
+                twincodeId = Utils.toUUID(label);
+                // Check for a subscription option vs a public key.
+                param = param.substring(sep + 1);
                 sep = param.indexOf('.');
-                if (sep > 0) {
-                    label = param.substring(0, sep);
-                    twincodeId = Utils.toUUID(label);
-                    // Check for a subscription option vs a public key.
-                    param = param.substring(sep + 1);
-                    sep = param.indexOf('.');
-                    if (sep < 0 && param.length() < 30) {
-                        options = param;
-                    } else if (sep > 0) {
-                        pubKey = param.substring(0, sep);
-                        options = param.substring(sep + 1);
-                    } else {
-                        pubKey = param;
-                    }
+                if (sep < 0 && param.length() < 30) {
+                    options = param;
+                } else if (sep > 0) {
+                    pubKey = param.substring(0, sep);
+                    options = param.substring(sep + 1);
                 } else {
-                    twincodeId = Utils.toUUID(param);
-                    label = param;
+                    pubKey = param;
                 }
+            } else {
+                twincodeId = Utils.toUUID(param);
+                label = param;
             }
         }
         if (twincodeId == null) {
@@ -1092,11 +1114,15 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
         final byte[] signature = onGetTwincodeIQ.getSignature();
 
         if (request instanceof GetTwincodePendingRequest) {
-            GetTwincodePendingRequest getRequest = (GetTwincodePendingRequest) request;
+            final GetTwincodePendingRequest getRequest = (GetTwincodePendingRequest) request;
 
             byte[] pubKey = null;
             byte[] encryptKey = null;
-            if (signature != null && getRequest.pubKey != null) {
+            if (getRequest.pubKey != null) {
+                if (signature == null) {
+                    getRequest.complete.onGet(ErrorCode.BAD_SIGNATURE, null);
+                    return;
+                }
                 CryptoServiceImpl.VerifyResult result = mCryptoService.verify(getRequest.pubKey, getRequest.twincodeId, attributes, signature);
                 if (result.errorCode != ErrorCode.SUCCESS) {
                     getRequest.complete.onGet(result.errorCode, null);
@@ -1109,11 +1135,16 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
                     pubKey, encryptKey, getRequest.keyIndex, getRequest.secretKey, getRequest.trusted, modificationDate, getRequest.refreshPeriod);
 
             getRequest.complete.onGet(twincodeOutbound != null ? ErrorCode.SUCCESS : ErrorCode.NO_STORAGE_SPACE, twincodeOutbound);
-        } else {
-            RefreshTwincodePendingRequest refreshRequest = (RefreshTwincodePendingRequest) request;
+        } else if (request instanceof RefreshTwincodePendingRequest) {
+            final RefreshTwincodePendingRequest refreshRequest = (RefreshTwincodePendingRequest) request;
+            if (refreshRequest.twincodeOutbound.isSigned() && signature == null) {
+                refreshRequest.complete.onGet(ErrorCode.BAD_SIGNATURE, null);
+                return;
+            }
             if (signature != null) {
                 CryptoServiceImpl.VerifyResult result = mCryptoService.verify(refreshRequest.twincodeOutbound, attributes, signature);
-                // Ignore TLBaseServiceErrorCodeNoPublicKey: we're just checking for twincode attributes updates, and if we don't have a public key yet we have no way to check the signature.
+                // Ignore TLBaseServiceErrorCodeNoPublicKey: we're just checking for twincode attributes updates,
+                // and if we don't have a public key, yet we have no way to check the signature.
                 if (result.errorCode != ErrorCode.SUCCESS && result.errorCode != ErrorCode.NO_PUBLIC_KEY) {
                     refreshRequest.complete.onGet(result.errorCode, null);
                     return;
@@ -1220,24 +1251,35 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
             for (UUID twincodeId : deleteList) {
                 Long id = request.refreshList.remove(twincodeId);
                 if (id != null) {
-                    mServiceProvider.deleteTwincode(id);
+                    mServiceProvider.deleteTwincode(null, twincodeId);
                 }
             }
         }
 
         // Update the twincodes.
-        List<RefreshTwincodeInfo> updateList = onRefreshTwincodeIQ.getUpdateTwincodeList();
+        final List<RefreshTwincodeInfo> updateList = onRefreshTwincodeIQ.getUpdateTwincodeList();
         if (updateList != null) {
             for (RefreshTwincodeInfo twincode : updateList) {
-                Long id = request.refreshList.remove(twincode.twincodeOutboundId);
+                final Long id = request.refreshList.remove(twincode.twincodeOutboundId);
                 if (id == null) {
                     continue;
                 }
 
+                final TwincodeOutboundImpl twincodeOutbound = mServiceProvider.loadTwincode(id);
+                if (twincodeOutbound == null) {
+                    // This twincode is removed from the database: no need to refresh it.
+                    continue;
+                }
+
+                // Ignore the attributes when the signature does not match: the twincode keeps its
+                // old refresh timestamp and the update is proposed again by the server at the next refresh.
+                if (!verifyRefreshSignature(twincodeOutbound, twincode)) {
+                    continue;
+                }
+
                 final List<AttributeNameValue> previousAttributes = new ArrayList<>();
-                final TwincodeOutbound twincodeOutbound = mServiceProvider.refreshTwincode(id, twincode.attributes,
-                        previousAttributes, timestamp);
-                if (twincodeOutbound != null && !previousAttributes.isEmpty()) {
+                mServiceProvider.refreshTwincodeOutbound(twincodeOutbound, twincode.attributes, previousAttributes, timestamp);
+                if (!previousAttributes.isEmpty()) {
                     for (TwincodeOutboundService.ServiceObserver serviceObserver : getServiceObservers()) {
                         mTwinlifeExecutor.execute(() -> serviceObserver.onRefreshTwincode(twincodeOutbound, previousAttributes));
                     }
@@ -1249,6 +1291,36 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
         mServiceProvider.updateRefreshTimestamp(request.refreshList.values(), timestamp, now);
 
         updateRefreshJob();
+    }
+
+    /**
+     * Verify the signature of the attributes received for a twincode by the periodic refresh.
+     * Same rules as the explicit refreshTwincode(): the signature is checked when the server sends one
+     * and the check is skipped when we don't have the public key yet.
+     *
+     * @param twincodeOutbound the twincode being refreshed.
+     * @param twincode the refresh information received from the server.
+     * @return true if the attributes can be imported.
+     */
+    private boolean verifyRefreshSignature(@NonNull TwincodeOutbound twincodeOutbound, @NonNull RefreshTwincodeInfo twincode) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "verifyRefreshSignature: twincodeOutbound=" + twincodeOutbound);
+        }
+
+        if (twincode.signature == null) {
+            // if the twincode is signed, we must not import the attributes: the signature is missing!
+            return !twincodeOutbound.isSigned();
+        }
+
+        final CryptoServiceImpl.VerifyResult result = mCryptoService.verify(twincodeOutbound, twincode.attributes, twincode.signature);
+        if (result.errorCode == ErrorCode.SUCCESS || result.errorCode == ErrorCode.NO_PUBLIC_KEY) {
+            return true;
+        }
+
+        if (Logger.WARN) {
+            Logger.warn(LOG_TAG, "Refresh of twincode ", twincodeOutbound.getId(), " rejected: ", result.errorCode);
+        }
+        return false;
     }
 
     /**
@@ -1359,6 +1431,26 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
         request.complete.onGet(twincodeOutbound != null ? ErrorCode.SUCCESS : ErrorCode.NO_STORAGE_SPACE, new Pair<>(twincodeOutbound, publicKey));
     }
 
+    private void onDeleteInvitationCode(@NonNull BinaryPacketIQ iq) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "onDeleteInvitationCode: iq=" + iq);
+        }
+
+        final long requestId = iq.getRequestId();
+        receivedIQ(requestId);
+
+        // Get the pending request or terminate.
+        final DeleteInvitationCodePendingRequest request;
+        synchronized (mPendingRequests) {
+            request = (DeleteInvitationCodePendingRequest) mPendingRequests.remove(requestId);
+        }
+        if (request == null) {
+            return;
+        }
+
+        request.complete.onGet(ErrorCode.SUCCESS, null);
+    }
+
     private void refreshTwincodes() {
         if (DEBUG) {
             Log.d(LOG_TAG, "refreshTwincodes");
@@ -1400,26 +1492,28 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
                 return;
             }
         }
+        final ErrorCode errorCode = iq.getErrorCode();
 
         // The object no longer exists on the server, remove it from our local database.
         if (request instanceof GetTwincodePendingRequest) {
             final GetTwincodePendingRequest getRequest = (GetTwincodePendingRequest) request;
-            if (iq.getErrorCode() == ErrorCode.ITEM_NOT_FOUND) {
+            if (errorCode == ErrorCode.ITEM_NOT_FOUND || errorCode == ErrorCode.EXPIRED) {
                 evictTwincode(getRequest.twincodeId);
+                mServiceProvider.deleteTwincode(null, getRequest.twincodeId);
             }
             getRequest.complete.onGet(iq.getErrorCode(), null);
 
         } else if (request instanceof RefreshTwincodePendingRequest) {
             final RefreshTwincodePendingRequest refreshRequest = (RefreshTwincodePendingRequest) request;
-            if (iq.getErrorCode() == ErrorCode.ITEM_NOT_FOUND) {
-                evictTwincodeOutbound(refreshRequest.twincodeOutbound);
+            if (errorCode == ErrorCode.ITEM_NOT_FOUND || errorCode == ErrorCode.EXPIRED) {
+                mServiceProvider.deleteTwincode(refreshRequest.twincodeOutbound, null);
             }
             refreshRequest.complete.onGet(iq.getErrorCode(), null);
 
         } else if (request instanceof UpdateTwincodePendingRequest) {
             final UpdateTwincodePendingRequest updateRequest = (UpdateTwincodePendingRequest) request;
-            if (iq.getErrorCode() == ErrorCode.ITEM_NOT_FOUND) {
-                mServiceProvider.deleteObject(updateRequest.twincodeOutbound);
+            if (errorCode == ErrorCode.ITEM_NOT_FOUND || errorCode == ErrorCode.EXPIRED) {
+                mServiceProvider.deleteTwincode(updateRequest.twincodeOutbound, null);
             }
             updateRequest.complete.onGet(iq.getErrorCode(), null);
 
@@ -1428,13 +1522,25 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
 
         } else if (request instanceof InvokePendingRequest) {
             final InvokePendingRequest invokeRequest = (InvokePendingRequest) request;
-            if (iq.getErrorCode() == ErrorCode.ITEM_NOT_FOUND) {
-                evictTwincodeOutbound(invokeRequest.twincodeId);
+            if (errorCode == ErrorCode.ITEM_NOT_FOUND || errorCode == ErrorCode.EXPIRED) {
+                mServiceProvider.deleteTwincode(invokeRequest.twincodeId, null);
             }
             invokeRequest.complete.onGet(iq.getErrorCode(), null);
         } else if (request instanceof GetInvitationCodePendingRequest) {
             final GetInvitationCodePendingRequest invitationCodePendingRequest = (GetInvitationCodePendingRequest) request;
             invitationCodePendingRequest.complete.onGet(iq.getErrorCode(), null);
+
+        } else if (request instanceof CreateInvitationCodePendingRequest) {
+            final CreateInvitationCodePendingRequest createInvitationCodeRequest = (CreateInvitationCodePendingRequest) request;
+            createInvitationCodeRequest.complete.onGet(iq.getErrorCode(), null);
+
+        } else if (request instanceof GetAllTwincodesPendingRequest) {
+            final GetAllTwincodesPendingRequest getAllTwincodesRequest = (GetAllTwincodesPendingRequest) request;
+            getAllTwincodesRequest.complete.onGet(iq.getErrorCode(), null);
+
+        } else if (request instanceof DeleteInvitationCodePendingRequest) {
+            final DeleteInvitationCodePendingRequest deleteInvitationCodePendingRequest = (DeleteInvitationCodePendingRequest) request;
+            deleteInvitationCodePendingRequest.complete.onGet(iq.getErrorCode(), null);
         }
     }
 
@@ -1453,14 +1559,16 @@ public class TwincodeOutboundServiceImpl extends BaseServiceImpl<TwincodeOutboun
         }
 
         long deadline = mServiceProvider.getRefreshDeadline();
-
-        // Don't schedule the refresh twincode too often.
-        if (mPreviousRefreshDate + MIN_REFRESH_DELAY < deadline) {
-            deadline = mPreviousRefreshDate + MIN_REFRESH_DELAY;
+        if (deadline <= 0) {
+            return;
         }
 
-        if (deadline > 0) {
-            mRefreshJob = mJobService.scheduleAfter("Refresh twincodes outbound", this::refreshTwincodes, deadline, JobService.Priority.REPORT);
+        // Don't schedule the refresh twincode too often: wait at least MIN_REFRESH_DELAY after the previous refresh.
+        final long minDeadline = mPreviousRefreshDate + MIN_REFRESH_DELAY;
+        if (deadline < minDeadline) {
+            deadline = minDeadline;
         }
+
+        mRefreshJob = mJobService.scheduleAfter("Refresh twincodes outbound", this::refreshTwincodes, deadline, JobService.Priority.REPORT);
     }
 }

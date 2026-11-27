@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2015-2023 twinlife SA.
+ *  Copyright (c) 2015-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -12,6 +12,8 @@ package org.twinlife.twinlife;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 public class Configuration {
@@ -27,13 +29,16 @@ public class Configuration {
     public final TurnServer[] turnServers;
     @NonNull
     public final Hostname[] hostnames;
+    @NonNull
+    public final List<BaseService.AttributeNameValue> attributes;
     @Nullable
     public String features;
     @Nullable
     public UUID environmentId;
 
     @SuppressWarnings("WeakerAccess")
-    public Configuration(@NonNull TurnServer[] turnServers, @NonNull Hostname[] hostnames) {
+    public Configuration(@NonNull TurnServer[] turnServers, @NonNull Hostname[] hostnames,
+                         @Nullable List<BaseService.AttributeNameValue> attributes) {
 
         maxSentFrameSize = MAX_FRAME_SIZE;
         maxSentFrameRate = MAX_FRAME_RATE;
@@ -41,6 +46,7 @@ public class Configuration {
         maxReceivedFrameRate = MAX_FRAME_RATE;
         this.turnServers = turnServers;
         this.hostnames = hostnames;
+        this.attributes = attributes == null ? new ArrayList<>() : attributes;
     }
 
     @NonNull

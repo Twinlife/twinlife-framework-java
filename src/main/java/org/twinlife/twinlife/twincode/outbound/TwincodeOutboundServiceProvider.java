@@ -1,10 +1,11 @@
 /*
- *  Copyright (c) 2014-2024 twinlife SA.
+ *  Copyright (c) 2014-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 package org.twinlife.twinlife.twincode.outbound;
@@ -19,6 +20,7 @@ import org.twinlife.twinlife.BaseService.AttributeNameValue;
 import org.twinlife.twinlife.BaseService.AttributeNameImageIdValue;
 import org.twinlife.twinlife.BaseServiceImpl;
 import org.twinlife.twinlife.BuildConfig;
+import org.twinlife.twinlife.DatabaseService;
 import org.twinlife.twinlife.ExportedImageId;
 import org.twinlife.twinlife.DatabaseCursor;
 import org.twinlife.twinlife.DatabaseException;
@@ -52,12 +54,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements TwincodeObjectFactory<TwincodeOutbound>, TwincodesCleaner {
+public class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements TwincodeObjectFactory<TwincodeOutbound>, TwincodesCleaner {
     private static final String LOG_TAG = "TwincodeOutboundServ...";
     private static final boolean DEBUG = false;
 
     private static final UUID SCHEMA_ID = UUID.fromString("20b764ab-7069-4c28-8cab-8c2926d7334a");
-    private static final int MAX_REFRESH_TWINCODES = 20;
     private static final long REFRESH_PERIOD = 3600*1000L;
 
     /**
@@ -107,11 +108,11 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
     private static final String ALTER_TWINCODE_OUTBOUND_ADD_REFRESH_TIMESTAMP =
             "ALTER TABLE twincodeOutboundTwincodeOutbound ADD COLUMN refreshTimestamp INTEGER";
 
-    TwincodeOutboundServiceProvider(@NonNull TwincodeOutboundServiceImpl service,
-                                    @NonNull DatabaseServiceImpl database) {
-        super(service, database, TWINCODE_OUTBOUND_CREATE_TABLE, DatabaseTable.TABLE_TWINCODE_OUTBOUND);
+    public TwincodeOutboundServiceProvider(@NonNull DatabaseService.Observer observer,
+                                           @NonNull DatabaseServiceImpl database) {
+        super(observer, database, TWINCODE_OUTBOUND_CREATE_TABLE, DatabaseTable.TABLE_TWINCODE_OUTBOUND);
         if (DEBUG) {
-            Log.d(LOG_TAG, "TwincodeOutboundServiceProvider: service=" + service);
+            Log.d(LOG_TAG, "TwincodeOutboundServiceProvider: observer=" + observer);
         }
 
         database.setTwincodeOutboundFactory(this);
@@ -147,17 +148,17 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
             try {
                 transaction.createSchema(ALTER_TWINCODE_OUTBOUND_ADD_REFRESH_PERIOD);
             } catch (DatabaseException exception) {
-                mService.onDatabaseException(exception);
+                mObserver.onDatabaseException(exception);
             }
             try {
                 transaction.createSchema(ALTER_TWINCODE_OUTBOUND_ADD_REFRESH_DATE);
             } catch (DatabaseException exception) {
-                mService.onDatabaseException(exception);
+                mObserver.onDatabaseException(exception);
             }
             try {
                 transaction.createSchema(ALTER_TWINCODE_OUTBOUND_ADD_REFRESH_TIMESTAMP);
             } catch (DatabaseException exception) {
-                mService.onDatabaseException(exception);
+                mObserver.onDatabaseException(exception);
             }
         }
 
@@ -239,7 +240,7 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
         final String capabilities = cursor.getString(offset + 5);
         final byte[] content = cursor.getBlob(offset + 6);
         final int flags = cursor.getInt(offset + 7);
-        final long creationDate = cursor.getInt(offset + 8);
+        final long creationDate = cursor.getLong(offset + 8);
         twincodeOutbound.update(creationDate, modificationDate, name, description,
                 avatarId != 0 ? new ImageId(avatarId) : null, capabilities, content, flags);
         return true;
@@ -275,7 +276,7 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
             values.put(Columns.AVATAR_ID, twincodeOutbound.getAvatarId().getId());
         }
         values.put(Columns.CAPABILITIES, twincodeOutbound.getCapabilities());
-        values.put(Columns.CREATION_DATE, modificationDate);
+        values.put(Columns.CREATION_DATE, creationDate > 0 ? creationDate : modificationDate);
         values.put(Columns.MODIFICATION_DATE, modificationDate);
         values.put(Columns.FLAGS, twincodeOutbound.getFlags());
         if (refreshDate > 0) {
@@ -344,7 +345,7 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
                 }
             }
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
         }
         return twincodes;
     }
@@ -364,7 +365,7 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
             return mDatabase.loadTwincodeOutbound(twincodeOutboundId);
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -399,7 +400,7 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
             twincodeOutboundImpl.setFlags(twincodeFlags);
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
         }
     }
 
@@ -428,7 +429,7 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
             return twincodeOutbound;
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -461,7 +462,7 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
                     + " twout.id"
                     + " FROM twincodeOutbound AS twout"
                     + " WHERE twout.twincodeId = ?", new String[]{ twincodeId.toString() });
-            int flags;
+            final int flags;
             if (pubSigningKey == null) {
                 flags = 0;
             } else {
@@ -477,20 +478,25 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
                     return null;
                 }
 
-                TwincodeOutboundImpl twincodeOutbound = (TwincodeOutboundImpl) object;
-                if (!twincodeOutbound.isKnown() || flags != twincodeOutbound.getFlags() || secretKey != null) {
-                    final boolean isOwner = twincodeOutbound.isOwner();
-                    if (isOwner) {
-                        // Keep the existing flags if we are owner of the twincode and don't store the public key!
-                        flags = twincodeOutbound.getFlags();
-                    }
-                    flags = flags & ~(TwincodeOutboundImpl.FLAG_NEED_FETCH);
-                    internalUpdateTwincode(transaction, twincodeOutbound, flags, attributes, null, modificationDate);
+                final TwincodeOutboundImpl twincodeOutbound = (TwincodeOutboundImpl) object;
+                final int currentFlags = twincodeOutbound.getFlags();
+                final boolean isOwner = twincodeOutbound.isOwner();
+                final int newFlags;
+                if (isOwner) {
+                    // Keep the existing flags if we are owner of the twincode and don't store the public key!
+                    newFlags = currentFlags & ~TwincodeOutboundImpl.FLAG_NEED_FETCH;
+                } else {
+                    // Merge with the existing flags: a getTwincode() without public key (ex: after a backup restore)
+                    // or an invitation code must not drop the trust, certification and encryption flags we already have.
+                    newFlags = (currentFlags | flags) & ~TwincodeOutboundImpl.FLAG_NEED_FETCH;
+                }
+                if (!twincodeOutbound.isKnown() || newFlags != currentFlags || secretKey != null) {
+                    internalUpdateTwincode(transaction, twincodeOutbound, newFlags, attributes, null, modificationDate);
                     if (pubSigningKey != null && !isOwner) {
                         transaction.storePublicKey(twincodeOutbound, pubSigningKey, pubEncryptionKey, keyIndex, secretKey);
                     }
                     transaction.commit();
-                    twincodeOutbound.setFlags(flags);
+                    twincodeOutbound.setFlags(newFlags);
                 }
                 return twincodeOutbound;
 
@@ -504,7 +510,7 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
                 return twincodeOutbound;
             }
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -542,25 +548,27 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
             }
 
         } catch (Exception ex) {
-            mService.onDatabaseException(ex);
+            mObserver.onDatabaseException(ex);
         }
     }
 
-    void deleteTwincode(@NonNull Long twincodeId) {
+    void deleteTwincode(@Nullable TwincodeOutbound twincodeOutbound, @Nullable UUID twincodeId) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "deleteTwincode: twincodeId=" + twincodeId);
+            Log.d(LOG_TAG, "deleteTwincode: twincodeOutbound=" + twincodeOutbound + " twincodeId=" + twincodeId);
         }
 
         try (Transaction transaction = newTransaction()) {
-            final TwincodeOutbound twincodeOutbound = mDatabase.loadTwincodeOutbound(twincodeId);
+            if (twincodeOutbound == null && twincodeId != null) {
+                twincodeOutbound = mDatabase.loadTwincodeOutbound(twincodeId);
+            }
             if (twincodeOutbound != null) {
-                transaction.deleteConversations(null, twincodeId);
+                transaction.deleteConversations(null, twincodeOutbound.getDatabaseId().getId());
                 deleteTwincode(transaction, twincodeOutbound);
                 transaction.commit();
             }
 
         } catch (Exception ex) {
-            mService.onDatabaseException(ex);
+            mObserver.onDatabaseException(ex);
         }
     }
 
@@ -583,7 +591,7 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
                 return count == 0 ? 0 : (refreshDate <= 0 ? 1000L : refreshDate);
             }
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
         }
         return 0;
     }
@@ -616,7 +624,7 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
             try (DatabaseCursor cursor = mDatabase.rawQuery("SELECT id, twincodeId, refreshTimestamp"
                     + " FROM twincodeOutbound WHERE refreshPeriod > 0 AND refreshDate < ? LIMIT ?", new String[]{
                     Long.toString(now),
-                    Integer.toString(MAX_REFRESH_TWINCODES)
+                    Integer.toString(Twincode.MAX_REFRESH_TWINCODES)
             })) {
                 while (cursor.moveToNext()) {
                     long id = cursor.getLong(0);
@@ -632,7 +640,7 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
                 }
             }
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
         }
         return new RefreshInfo(result, timestamp);
     }
@@ -658,41 +666,31 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
         }
     }
 
     /**
-     * Refresh the twincode in the database when it was changed on the server.  The twincode is associated with the refresh
-     * timestamp and period.  The refresh update is scheduled to be the current date + refresh period.
+     * Load the twincode outbound from its local database identifier.
      *
-     * @param twincodeId the twincode id to refresh.
-     * @param attributes the updated twincode attributes.
-     * @param serverTimestamp the new twincode modification date.
-     * @return the twincode outbound instance or null
+     * @param databaseId the local database identifier.
+     * @return the twincode outbound instance or null if it was removed from the database.
      */
     @Nullable
-    TwincodeOutbound refreshTwincode(@NonNull Long twincodeId,
-                                     @NonNull List<AttributeNameValue> attributes,
-                                     @NonNull List<AttributeNameValue> previousAttributes,
-                                     long serverTimestamp) {
+    TwincodeOutboundImpl loadTwincode(long databaseId) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "refreshTwincode: twincodeId=" + twincodeId);
+            Log.d(LOG_TAG, "loadTwincode: databaseId=" + databaseId);
         }
 
-        try (Transaction transaction = newTransaction()) {
-            TwincodeOutboundImpl twincodeOutbound = (TwincodeOutboundImpl) mDatabase.loadTwincodeOutbound(twincodeId);
-            if (twincodeOutbound == null) {
-                // This twincode is removed from the database: no need to refresh it.
-                return null;
+        try {
+            final TwincodeOutbound twincodeOutbound = mDatabase.loadTwincodeOutbound(databaseId);
+            if (twincodeOutbound instanceof TwincodeOutboundImpl) {
+                return (TwincodeOutboundImpl) twincodeOutbound;
             }
-
-            internalUpdateTwincode(transaction, twincodeOutbound, twincodeOutbound.getFlags(), attributes, previousAttributes, serverTimestamp);
-            transaction.commit();
-            return twincodeOutbound;
+            return null;
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -722,7 +720,7 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
         }
     }
 
@@ -788,7 +786,7 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
                 }
             }
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
         }
     }
 
@@ -836,7 +834,7 @@ class TwincodeOutboundServiceProvider extends DatabaseServiceProvider implements
             return ErrorCode.SUCCESS;
 
         } catch (Exception exception) {
-            return mService.onDatabaseException(exception);
+            return mObserver.onDatabaseException(exception);
         }
     }
 

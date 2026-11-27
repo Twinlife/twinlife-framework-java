@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2022-2025 twinlife SA.
+ *  Copyright (c) 2022-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -16,6 +16,7 @@ import androidx.annotation.Nullable;
 import org.twinlife.twinlife.BuildConfig;
 import org.twinlife.twinlife.Decoder;
 import org.twinlife.twinlife.Encoder;
+import org.twinlife.twinlife.PeerCallService;
 import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.SerializerFactory;
 import org.twinlife.twinlife.util.BinaryPacketIQ;
@@ -26,13 +27,13 @@ import java.util.UUID;
 
 /**
  * Join the call room request IQ.
- *
+ * <p>
  * Schema version 3
  *  Date: 2025/07/28
- *
+ * <p>
  * Schema version 2
  *  Date: 2024/03/04
- *
+ * <p>
  * Schema version 1
  *  Date: 2022/06/01
  *
@@ -75,7 +76,7 @@ class JoinCallRoomIQ extends BinaryPacketIQ {
             encoder.writeUUID(joinCallRoomIQ.callRoomId);
             encoder.writeUUID(joinCallRoomIQ.twincodeId);
 
-            encoder.writeInt(joinCallRoomIQ.p2pSessionIds.size());
+            encoder.writeLength(joinCallRoomIQ.p2pSessionIds.size(), PeerCallService.MAX_MEMBER_COUNT);
             for (Pair<UUID, String> sessionId : joinCallRoomIQ.p2pSessionIds) {
                 encoder.writeUUID(sessionId.first);
                 encoder.writeOptionalString(sessionId.second);
@@ -93,7 +94,7 @@ class JoinCallRoomIQ extends BinaryPacketIQ {
             final UUID twincodeId = decoder.readUUID();
 
             final List<Pair<UUID, String>> p2pSessionIds = new ArrayList<>();
-            final int nbSessions = decoder.readInt();
+            final int nbSessions = decoder.readLength(PeerCallService.MAX_MEMBER_COUNT);
             for (int i = 0; i < nbSessions; i++) {
                 final UUID sessionId = decoder.readUUID();
                 final String peerId = decoder.readOptionalString();

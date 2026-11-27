@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2019-2023 twinlife SA.
+ *  Copyright (c) 2019-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -18,6 +18,7 @@ import org.twinlife.twinlife.PushNotificationPriority;
 import org.twinlife.twinlife.PushNotificationOperation;
 import org.twinlife.twinlife.conversation.Operation.Type;
 
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.TreeSet;
@@ -137,9 +138,10 @@ class OperationList implements Comparable<OperationList> {
         mDeadline = 0;
     }
 
+    @NonNull
     Iterable<Operation> iterator() {
 
-        return mOperations;
+        return mOperations == null ? Collections.emptyList() : mOperations;
     }
 
     Operation getFirstOperation() {
@@ -219,9 +221,9 @@ class OperationList implements Comparable<OperationList> {
             return;
         }
 
-        Iterator<Operation> iterator = mOperations.iterator();
+        final Iterator<Operation> iterator = mOperations.iterator();
         while (iterator.hasNext()) {
-            Operation operation = iterator.next();
+            final Operation operation = iterator.next();
 
             if (deletedOperations.remove(operation.getId())) {
                 iterator.remove();
@@ -255,8 +257,10 @@ class OperationList implements Comparable<OperationList> {
         }
 
         mNotification.synchronizeOp = false;
+        mNotification.operation = PushNotificationOperation.NOT_DEFINED;
+        mNotification.priority = PushNotificationPriority.NOT_DEFINED;
         mNotification.estimatedSize = 0;
-        mNotification.oldestTimestamp = 0;
+        mNotification.oldestTimestamp = Long.MAX_VALUE;
         mNotification.newestTimestamp = 0;
         mNotification.operationCount = mOperations.size();
 
@@ -317,7 +321,7 @@ class OperationList implements Comparable<OperationList> {
         // Look at the first operation.
         if (mOperations == null || mOperations.isEmpty()) {
 
-            return -1;
+            return list.isEmpty() ? mConversationId.compareTo(list.mConversationId) : -1;
         }
         if (list.mOperations == null || list.mOperations.isEmpty()) {
 

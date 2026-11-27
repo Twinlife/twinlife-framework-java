@@ -197,21 +197,23 @@ class ContactShareDescriptorImpl extends DescriptorImpl implements ConversationS
 
     @Override
     @Nullable
-    String serialize() {
+    protected String serialize() {
 
-        return mName +
-                FIELD_SEPARATOR +
-                (mInvitationTwincodeOutboundId != null ? mInvitationTwincodeOutboundId : "") +
-                FIELD_SEPARATOR +
-                (mTargetContactId != null ? mTargetContactId : "") +
-                FIELD_SEPARATOR +
-                (mInvitationTwincodeOutboundPubkey != null ? mInvitationTwincodeOutboundPubkey.asString() : "") +
-                FIELD_SEPARATOR +
-                (mAutoAnswer ? "1" : "0");
+        final StringBuilder sb = new StringBuilder();
+        appendString(sb, mName);
+        sb.append(FIELD_SEPARATOR);
+        sb.append(mInvitationTwincodeOutboundId != null ? mInvitationTwincodeOutboundId : "");
+        sb.append(FIELD_SEPARATOR);
+        sb.append(mTargetContactId != null ? mTargetContactId : "");
+        sb.append(FIELD_SEPARATOR);
+        sb.append(mInvitationTwincodeOutboundPubkey != null ? mInvitationTwincodeOutboundPubkey.asString() : "");
+        sb.append(FIELD_SEPARATOR);
+        sb.append(mAutoAnswer ? "1" : "0");
+        return sb.toString();
     }
 
     @Override
-    long getValue() {
+    protected long getValue() {
 
         return mStatus.toInt();
     }

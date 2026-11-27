@@ -14,6 +14,7 @@ import org.twinlife.twinlife.BuildConfig;
 import org.twinlife.twinlife.Decoder;
 import org.twinlife.twinlife.Encoder;
 import org.twinlife.twinlife.RosterMember;
+import org.twinlife.twinlife.SecureRoster;
 import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.SerializerFactory;
 import org.twinlife.twinlife.SignedRosterGroup;
@@ -81,15 +82,15 @@ class OnListRosterIQ extends BinaryPacketIQ {
             super.serialize(serializerFactory, encoder, object);
 
             final OnListRosterIQ onListRosterIQ = (OnListRosterIQ) object;
-            encoder.writeInt(onListRosterIQ.maxMemberCount);
-            encoder.writeInt(onListRosterIQ.keys.size());
+            encoder.writeLength(onListRosterIQ.maxMemberCount, SecureRoster.MAX_MEMBER_COUNT);
+            encoder.writeLength(onListRosterIQ.keys.size(), SecureRoster.MAX_MEMBER_COUNT);
             for (final SignedRosterGroup key : onListRosterIQ.keys) {
                 encoder.writeUUID(key.keyId);
                 encoder.writeUUID(key.signingKeyId);
                 encoder.writeBytes(key.publicKey.asBytes(), 0, key.publicKey.asBytes().length);
                 encoder.writeBytes(key.signature, 0, key.signature.length);
 
-                encoder.writeInt(key.members.size());
+                encoder.writeLength(key.members.size(), SecureRoster.MAX_MEMBER_COUNT);
                 for (final RosterMember member : key.members) {
                     encoder.writeUUID(member.memberTwincodeId);
                     encoder.writeLong(member.creationDate);
@@ -108,8 +109,8 @@ class OnListRosterIQ extends BinaryPacketIQ {
 
             final BinaryPacketIQ serviceRequestIQ = (BinaryPacketIQ) super.deserialize(serializerFactory, decoder);
 
-            int maxMemberCount = decoder.readInt();
-            int keyCount = decoder.readInt();
+            int maxMemberCount = decoder.readLength(SecureRoster.MAX_MEMBER_COUNT);
+            int keyCount = decoder.readLength(SecureRoster.MAX_MEMBER_COUNT);
             final List<SignedRosterGroup> keys = new ArrayList<>();
             while (keyCount > 0) {
                 keyCount--;
@@ -118,7 +119,7 @@ class OnListRosterIQ extends BinaryPacketIQ {
                 final byte[] publicKey = decoder.readBytes(null).array();
                 final byte[] signature = decoder.readBytes(null).array();
 
-                int memberCount = decoder.readInt();
+                int memberCount = decoder.readLength(SecureRoster.MAX_MEMBER_COUNT);
                 final List<RosterMember> members = new ArrayList<>();
                 while (memberCount > 0) {
                     memberCount--;
@@ -166,7 +167,7 @@ class OnListRosterIQ extends BinaryPacketIQ {
         if (BuildConfig.ENABLE_DUMP) {
             super.appendTo(stringBuilder);
 
-            stringBuilder.append(" maxMemberCount");
+            stringBuilder.append(" maxMemberCount=");
             stringBuilder.append(maxMemberCount);
             stringBuilder.append(" keysCount=");
             stringBuilder.append(keys.size());

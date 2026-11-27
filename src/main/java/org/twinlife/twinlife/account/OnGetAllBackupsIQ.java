@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2021-2024 twinlife SA.
+ *  Copyright (c) 2021-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -68,7 +68,7 @@ class OnGetAllBackupsIQ extends BinaryPacketIQ {
                                   @NonNull Decoder decoder) throws SerializerException {
             BinaryPacketIQ iq = (BinaryPacketIQ) super.deserialize(serializerFactory, decoder);
 
-            int size = decoder.readInt();
+            int size = decoder.readLength(4096);
             List<BackupInfo> backups = new ArrayList<>(size);
             for (int i = 0; i < size; i++) {
                 backups.add(new BackupInfo(decoder.readUUID(), decoder.readLong()));

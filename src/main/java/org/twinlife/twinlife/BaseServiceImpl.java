@@ -5,6 +5,7 @@
  *  Contributors:
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 package org.twinlife.twinlife;
@@ -13,6 +14,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import android.util.Log;
 
+import org.twinlife.twinlife.account.AccountServiceImpl;
 import org.twinlife.twinlife.util.BinaryErrorPacketIQ;
 import org.twinlife.twinlife.util.BinaryPacketIQ;
 import org.twinlife.twinlife.util.Logger;
@@ -46,7 +48,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>
  * When a response is received, we expect the receive handler to call receivedIQ so that we remove the requestId from the pending list.
  */
-public abstract class BaseServiceImpl <Observer extends BaseService.ServiceObserver> implements BaseService<Observer> {
+public abstract class BaseServiceImpl <Observer extends BaseService.ServiceObserver> implements BaseService<Observer>, DatabaseService.Observer {
     private static final String LOG_TAG = "BaseServiceImpl";
     private static final boolean DEBUG = false;
     private static final boolean INFO = BuildConfig.ENABLE_INFO_LOG;
@@ -115,6 +117,7 @@ public abstract class BaseServiceImpl <Observer extends BaseService.ServiceObser
         mTwinlifeExecutor = mTwinlifeImpl.getTwinlifeExecutor();
     }
 
+     @NonNull
     public File getFilesDir() {
         if (DEBUG) {
             Log.d(LOG_TAG, "getFilesDir");
@@ -190,6 +193,7 @@ public abstract class BaseServiceImpl <Observer extends BaseService.ServiceObser
         return mTwinlifeImpl;
     }
 
+    @NonNull
     public SerializerFactoryImpl getSerializerFactoryImpl() {
         if (DEBUG) {
             Log.d(LOG_TAG, "getSerializerFactory");
@@ -519,6 +523,7 @@ public abstract class BaseServiceImpl <Observer extends BaseService.ServiceObser
         receivedIQ(iq.getRequestId());
     }
 
+    @Override
     public ErrorCode onDatabaseException(@Nullable Exception exception) {
         if (DEBUG) {
             Log.d(LOG_TAG, "onDatabaseException: exception=" + exception);
@@ -536,17 +541,15 @@ public abstract class BaseServiceImpl <Observer extends BaseService.ServiceObser
         if ((exception instanceof DatabaseException)) {
             DatabaseException dbException = (DatabaseException) exception;
 
-            if (dbException.isDatabaseFull()) {
+            errorCode = dbException.getErrorCode();
+            if (errorCode == ErrorCode.NO_STORAGE_SPACE) {
                 mDatabaseFullCount.incrementAndGet();
-                errorCode = ErrorCode.NO_STORAGE_SPACE;
 
-            } else if (dbException.isDiskError()) {
+            } else if (errorCode == ErrorCode.DATABASE_CORRUPTION) {
                 mDatabaseIOCount.incrementAndGet();
-                errorCode = ErrorCode.NO_STORAGE_SPACE;
 
             } else {
                 mDatabaseErrorCount.incrementAndGet();
-                errorCode = ErrorCode.DATABASE_ERROR;
             }
 
             long now = System.currentTimeMillis();
@@ -560,6 +563,25 @@ public abstract class BaseServiceImpl <Observer extends BaseService.ServiceObser
 
         mTwinlifeImpl.error(errorCode, exception.getMessage());
         return errorCode;
+    }
+
+    @Override
+    public void exception(@NonNull AssertPoint assertPoint, @Nullable Throwable exception,
+                          @Nullable AssertPoint.Values values) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "exception: assertPoint=" + assertPoint + " exception=" + exception);
+        }
+
+        mTwinlifeImpl.exception(assertPoint, exception, values);
+    }
+
+    @Override
+    public void assertion(@NonNull AssertPoint assertPoint, @Nullable AssertPoint.Values values) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "assertion: assertPoint=" + assertPoint);
+        }
+
+        mTwinlifeImpl.assertion(assertPoint, values);
     }
 
     private void onPacketTimeout() {
@@ -594,6 +616,15 @@ public abstract class BaseServiceImpl <Observer extends BaseService.ServiceObser
                 onErrorPacket(new BinaryErrorPacketIQ(requestInfo.getKey(), ErrorCode.TWINLIFE_OFFLINE));
             } else {
                 onError(requestInfo.getKey(), ErrorCode.TWINLIFE_OFFLINE, null);
+            }
+        }
+
+        // A request has timed out while we are connected: check that the connection is really working
+        // (not done when we are called by onDisconnect() because mSignIn is cleared).
+        if (mSignIn) {
+            final AccountServiceImpl accountService = mTwinlifeImpl.getAccountServiceImpl();
+            if (accountService != null) {
+                accountService.checkConnection();
             }
         }
     }

@@ -9,6 +9,7 @@
  *   Xiaobo Xie (Xiaobo.Xie@twinlife-systems.com)
  *   Chedi Baccari (Chedi.Baccari@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 package org.twinlife.twinlife;
@@ -24,7 +25,6 @@ import androidx.annotation.Nullable;
 import org.libwebsockets.ErrorCategory;
 import org.twinlife.twinlife.AccountMigrationService.AccountMigrationServiceConfiguration;
 import org.twinlife.twinlife.AccountService.AccountServiceConfiguration;
-import org.twinlife.twinlife.BaseService.BaseServiceId;
 import org.twinlife.twinlife.ConversationService.ConversationServiceConfiguration;
 import org.twinlife.twinlife.ImageService.ImageServiceConfiguration;
 import org.twinlife.twinlife.ManagementService.ManagementServiceConfiguration;
@@ -42,6 +42,7 @@ import org.twinlife.twinlife.crypto.CryptoServiceImpl;
 import org.twinlife.twinlife.database.DatabaseServiceImpl;
 import org.twinlife.twinlife.image.ImageServiceImpl;
 import org.twinlife.twinlife.management.ManagementServiceImpl;
+import org.twinlife.twinlife.modules.TwinlifeModule;
 import org.twinlife.twinlife.notification.NotificationServiceImpl;
 import org.twinlife.twinlife.repository.RepositoryServiceImpl;
 import org.twinlife.twinlife.secureroster.SecureRosterServiceImpl;
@@ -80,6 +81,11 @@ public abstract class TwinlifeImpl implements Twinlife, ConnectionListener, Base
 
     /*
      * <pre>
+     * Database Version 27
+     *  Date: 2026/07/07
+     *   New tables for the kreds module: kredNote and kredTransaction
+     *   New table for repositoryContent
+     *
      * Database Version 26
      *  Date: 2026/04/20
      *   No database schema change but convert groups to use secure roster.
@@ -273,7 +279,7 @@ public abstract class TwinlifeImpl implements Twinlife, ConnectionListener, Base
      * </pre>
      */
 
-    protected static final int DATABASE_VERSION = 26;
+    protected static final int DATABASE_VERSION = 27;
 
     //
     // Singleton instance
@@ -349,6 +355,8 @@ public abstract class TwinlifeImpl implements Twinlife, ConnectionListener, Base
 
     @NonNull
     protected final ExecutorService mTwinlifeExecutor;
+    @Nullable
+    private TwinlifeModule[] mModules;
 
     public long newRequestId() {
 
@@ -509,6 +517,7 @@ public abstract class TwinlifeImpl implements Twinlife, ConnectionListener, Base
             return ErrorCode.LIBRARY_ERROR;
         }
 
+        mModules = twinlifeConfiguration.modules;
         // Save configuration before creating the services.
         mTwinlifeConfiguration.serviceId = twinlifeConfiguration.serviceId;
         mTwinlifeConfiguration.applicationId = twinlifeConfiguration.applicationId;
@@ -533,7 +542,7 @@ public abstract class TwinlifeImpl implements Twinlife, ConnectionListener, Base
         mSecureRosterServiceImpl = new SecureRosterServiceImpl(this, mWebSocketConnection);
         mRepositoryServiceImpl = new RepositoryServiceImpl(this, mWebSocketConnection, twinlifeConfiguration.factories);
         mNotificationServiceImpl = new NotificationServiceImpl(this, mWebSocketConnection);
-        mConversationServiceImpl = new ConversationServiceImpl(this, mWebSocketConnection, getImageTools());
+        mConversationServiceImpl = new ConversationServiceImpl(this, mWebSocketConnection, getImageTools(), mModules);
         mPeerCallServiceImpl = new PeerCallServiceImpl(this, mWebSocketConnection);
         mPeerConnectionServiceImpl = createPeerConnectionService(mWebSocketConnection, twinlifeConfiguration.peerConnectionServiceConfiguration);
         mAccountMigrationServiceImpl = new AccountMigrationServiceImpl(this, mWebSocketConnection);
@@ -613,6 +622,13 @@ public abstract class TwinlifeImpl implements Twinlife, ConnectionListener, Base
         mBackupServiceImpl.configure(twinlifeConfiguration.backupServiceConfiguration);
         mTwinlifeConfiguration.backupServiceConfiguration = (BackupService.BackupServiceConfiguration) mBackupServiceImpl.getServiceConfiguration();
 
+        // Initialize the plugins
+        if (mModules != null) {
+            for (TwinlifeModule plugin : mModules) {
+                plugin.initialize(this, mDatabaseService, connection);
+            }
+        }
+
         // If a service factory is defined, create the additional service it provides (see "dev" flavor).
         if (sServiceFactory != null) {
             BaseServiceImpl<?> service = sServiceFactory.createServices(this, mWebSocketConnection);
@@ -656,11 +672,7 @@ public abstract class TwinlifeImpl implements Twinlife, ConnectionListener, Base
             if (Logger.ERROR) {
                 Logger.exception(LOG_TAG, dbException,  "Cannot open the database: ", dbException);
             }
-            if (dbException.isDatabaseFull()) {
-                return ErrorCode.NO_STORAGE_SPACE;
-            } else {
-                return ErrorCode.DATABASE_ERROR;
-            }
+            return dbException.getErrorCode();
         } catch (Exception exception) {
             if (Logger.ERROR) {
                 Logger.exception(LOG_TAG, exception, "Cannot open the database: ", exception);
@@ -682,6 +694,11 @@ public abstract class TwinlifeImpl implements Twinlife, ConnectionListener, Base
         for (BaseServiceImpl<?> baseService : mBaseServiceImpls) {
             if (baseService.isServiceOn()) {
                 baseService.onTwinlifeReady();
+            }
+        }
+        if (isConfigured() && mModules != null) {
+            for (TwinlifeModule plugin : mModules) {
+                plugin.onTwinlifeReady();
             }
         }
         return isConfigured() ? ErrorCode.SUCCESS : ErrorCode.WRONG_LIBRARY_CONFIGURATION;
@@ -1005,6 +1022,11 @@ public abstract class TwinlifeImpl implements Twinlife, ConnectionListener, Base
                 baseService.onTwinlifeOnline();
             }
         }
+        if (mModules != null) {
+            for (TwinlifeModule plugin : mModules) {
+                plugin.onTwinlifeOnline();
+            }
+        }
     }
 
     public void onSignIn() {
@@ -1161,15 +1183,21 @@ public abstract class TwinlifeImpl implements Twinlife, ConnectionListener, Base
         return mServerTimeCorrection;
     }
 
-    public HashMap<BaseServiceId, String> getTwinlifeConfiguration() {
+    @NonNull
+    public Map<String, String> getTwinlifeConfiguration() {
         if (DEBUG) {
             Log.d(LOG_TAG, "getTwinlifeConfiguration");
         }
 
-        HashMap<BaseServiceId, String> twinlifeConfiguration = new HashMap<>();
+        final HashMap<String, String> twinlifeConfiguration = new HashMap<>();
         for (BaseServiceImpl<?> baseService : mBaseServiceImpls) {
             if (baseService.isServiceOn()) {
-                twinlifeConfiguration.put(baseService.getId(), baseService.getVersion());
+                twinlifeConfiguration.put(baseService.getServiceName(), baseService.getVersion());
+            }
+        }
+        if (mModules != null) {
+            for (TwinlifeModule module : mModules) {
+                twinlifeConfiguration.put(module.getName(), module.getVersion());
             }
         }
 
@@ -1425,6 +1453,15 @@ public abstract class TwinlifeImpl implements Twinlife, ConnectionListener, Base
     protected abstract Connection getConnection(@NonNull TwinlifeConfiguration configuration);
 
     public abstract boolean snapshotDatabase(@NonNull String snapshotPath);
+
+    /**
+     * Open a database snapshot created by `snapshotDatabase()`.  The caller must close the database.
+     *
+     * @param snapshotPath the path of the database snapshot.
+     * @return the database or null if it cannot be opened.
+     */
+    @Nullable
+    public abstract Database openDatabaseSnapshot(@NonNull String snapshotPath);
 
     public abstract boolean commitRestoredDatabase();
 

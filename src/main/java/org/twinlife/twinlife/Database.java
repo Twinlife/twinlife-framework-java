@@ -1,9 +1,10 @@
 /*
- *  Copyright (c) 2022-2024 twinlife SA.
+ *  Copyright (c) 2022-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 package org.twinlife.twinlife;
@@ -53,4 +54,10 @@ public interface Database {
 
     @Nullable
     Long longQuery(@NonNull String sql, Object[] args) throws DatabaseException;
+
+    /**
+     * Close the database.  This is used only for a database snapshot: the main database
+     * is closed by the object that opened it.
+     */
+    void close();
 }

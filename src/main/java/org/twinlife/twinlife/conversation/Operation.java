@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2016-2025 twinlife SA.
+ *  Copyright (c) 2016-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -14,6 +14,7 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import org.twinlife.twinlife.ConversationService;
 import org.twinlife.twinlife.ErrorCode;
 import org.twinlife.twinlife.BuildConfig;
 import org.twinlife.twinlife.ConversationService.DescriptorId;
@@ -21,6 +22,7 @@ import org.twinlife.twinlife.DatabaseIdentifier;
 import org.twinlife.twinlife.PushNotificationOperation;
 import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.database.DatabaseObjectImpl;
+import org.twinlife.twinlife.modules.OperationType;
 
 public class Operation implements Comparable<Operation> {
     private static final String LOG_TAG = "Operation";
@@ -29,7 +31,7 @@ public class Operation implements Comparable<Operation> {
     static final long NO_REQUEST_ID = -1L;
     public static final long ESTIMATED_SIZE = 256; // 16 + 4 + 4 + 4 + 16 + 8;
 
-    public enum Type {
+    public enum Type implements OperationType {
         RESET_CONVERSATION,
         SYNCHRONIZE_CONVERSATION,
         PUSH_OBJECT,
@@ -54,19 +56,120 @@ public class Operation implements Comparable<Operation> {
         INVOKE_JOIN_GROUP,
         INVOKE_LEAVE_GROUP,
         INVOKE_ADD_MEMBER,
-        INVOKE_ROSTER_REMOVE
+        INVOKE_ROSTER_REMOVE;
+
+        /**
+         * Get the operation stable code to save the operation in the database.
+         * @return the stable code.
+         */
+        @Override
+        public int getCode() {
+
+            // Use a fix mapping to make sure we don't rely on the Enum order.
+            switch (this) {
+                case RESET_CONVERSATION:
+                    return 0;
+
+                case SYNCHRONIZE_CONVERSATION:
+                    return 1;
+
+                case PUSH_OBJECT:
+                    return 2;
+
+                case PUSH_TRANSIENT_OBJECT:
+                    return 3;
+
+                case PUSH_FILE:
+                    return 4;
+
+                case UPDATE_DESCRIPTOR_TIMESTAMP:
+                    return 5;
+
+                case INVITE_GROUP:
+                    return 6;
+
+                case WITHDRAW_INVITE_GROUP:
+                    return 7;
+
+                case JOIN_GROUP:
+                    return 8;
+
+                case LEAVE_GROUP:
+                    return 9;
+
+                case UPDATE_GROUP_MEMBER:
+                    return 10;
+
+                case PUSH_GEOLOCATION:
+                    return 11;
+
+                case PUSH_TWINCODE:
+                    return 12;
+
+                case PUSH_COMMAND:
+                    return 13;
+
+                case UPDATE_ANNOTATIONS:
+                    return 14;
+
+                case INVOKE_JOIN_GROUP: // Added 2024-09-09
+                    return 15;
+
+                case INVOKE_LEAVE_GROUP:
+                    return 16;
+
+                case INVOKE_ADD_MEMBER:
+                    return 17;
+
+                case UPDATE_OBJECT: // Added 2025-05-21
+                    return 18;
+
+                case PUSH_POLL: // Added 2026-03-20
+                    return 19;
+
+                case INVOKE_ROSTER_REMOVE: // Added 2026-04-09
+                    return 20;
+
+                case PUSH_CONTACT_SHARE: // Added 2026-07-07
+                    return 21;
+
+                case ANSWER_CONTACT_SHARE: // Added 2026-07-08
+                    return 22;
+            }
+            return 0;
+        }
+
+        @NonNull
+        public Rank getRank() {
+            switch (this) {
+                case INVOKE_JOIN_GROUP:
+                case INVOKE_LEAVE_GROUP:
+                case INVOKE_ADD_MEMBER:
+                case INVOKE_ROSTER_REMOVE:
+                    return Rank.INVOKE;
+
+                case SYNCHRONIZE_CONVERSATION:
+                    return Rank.SYNCHRONIZE;
+
+                case PUSH_FILE:
+                    return Rank.FILES;
+
+                default:
+                    return Rank.MESSAGES;
+            }
+        }
     }
 
     private long mId;
     @NonNull
-    protected final Type mType;
+    protected final OperationType mType;
     @NonNull
     protected final DatabaseIdentifier mConversationId;
     protected final long mTimestamp;
     protected final long mDescriptor;
     protected volatile long mRequestId;
 
-    protected Operation(@NonNull Type type, @NonNull ConversationImpl conversationImpl, @Nullable DescriptorImpl descriptorImpl) {
+    protected Operation(@NonNull OperationType type, @NonNull ConversationImpl conversationImpl, @Nullable DescriptorImpl descriptorImpl) {
         if (DEBUG) {
             Log.d(LOG_TAG, "Operation: type=" + type + " conversationImpl=" + conversationImpl);
         }
@@ -110,7 +213,7 @@ public class Operation implements Comparable<Operation> {
         mRequestId = NO_REQUEST_ID;
     }
 
-    protected Operation(long id, @NonNull Type type, @NonNull DatabaseIdentifier conversationId,
+    protected Operation(long id, @NonNull OperationType type, @NonNull DatabaseIdentifier conversationId,
                         long creationDate, long descriptor) {
         if (DEBUG) {
             Log.d(LOG_TAG, "Operation: id=" + id + " type=" + type + " conversationId=" + conversationId
@@ -136,9 +239,18 @@ public class Operation implements Comparable<Operation> {
     }
 
     @NonNull
-    Type getType() {
+    OperationType getType() {
 
         return mType;
+    }
+
+    /**
+     * Get the operation code that identifies the type of operation within the database.
+     * @return the operation code.
+     */
+    int getOperationCode() {
+
+        return mType.getCode();
     }
 
     @NonNull
@@ -197,16 +309,12 @@ public class Operation implements Comparable<Operation> {
     @NonNull
     PushNotificationOperation getNotification() {
 
-        switch (getType()) {
-            case PUSH_FILE:
-                return PushNotificationOperation.PUSH_FILE;
-
-            case PUSH_OBJECT:
-                return PushNotificationOperation.PUSH_MESSAGE;
-
-            default:
-                return PushNotificationOperation.NOT_DEFINED;
+        if (getType().equals(Type.PUSH_FILE)) {
+            return PushNotificationOperation.PUSH_FILE;
+        } else if (getType().equals(Type.PUSH_OBJECT)) {
+            return PushNotificationOperation.PUSH_MESSAGE;
         }
+        return PushNotificationOperation.NOT_DEFINED;
     }
 
     @Nullable
@@ -223,6 +331,19 @@ public class Operation implements Comparable<Operation> {
     public ErrorCode execute(@NonNull ConversationConnection connection) throws SerializerException {
 
         return ErrorCode.SUCCESS;
+    }
+
+    /**
+     * The operation expired, check if the descriptor must be updated.
+     * @param descriptor the descriptor associated with the operation.
+     * @return true if the descriptor must have its sent date marked with a failure.
+     */
+    public boolean expire(@NonNull ConversationService.Descriptor descriptor) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "expire: descriptor=" + descriptor);
+        }
+
+        return false;
     }
 
     protected boolean isExpiredDescriptor(@NonNull DescriptorImpl descriptorImpl) {
@@ -259,33 +380,14 @@ public class Operation implements Comparable<Operation> {
     @Override
     public int compareTo(@NonNull Operation operation2) {
 
-        Type type2 = operation2.getType();
-        if (mType == type2) {
-
-            // Order by operation id when types are identical.
+        // Order by operation id when ranks are identical.
+        final int result = mType.getRank().compareTo(operation2.getType().getRank());
+        if (result == 0) {
             return Long.compare(getId(), operation2.getId());
         }
 
-        // Put invoke operations first (before synchronize).
-        if (mType == Type.INVOKE_ADD_MEMBER || mType == Type.INVOKE_JOIN_GROUP || mType == Type.INVOKE_LEAVE_GROUP || mType == Type.INVOKE_ROSTER_REMOVE) {
-            return -1;
-        }
-        if (type2 == Type.INVOKE_ADD_MEMBER || type2 == Type.INVOKE_JOIN_GROUP || type2 == Type.INVOKE_LEAVE_GROUP || type2 == Type.INVOKE_ROSTER_REMOVE) {
-            return 1;
-        }
-        if (mType == Type.SYNCHRONIZE_CONVERSATION) {
-            return -1;
-        }
-        if (type2 == Type.SYNCHRONIZE_CONVERSATION) {
-            return 1;
-        }
-        if (type2 == Type.PUSH_FILE) {
-
-            return -1;
-        }
-
-        // Types are different but of equivalent, order by operation id.
-        return Long.compare(getId(), operation2.getId());
+        // Order the operation according to the rank.
+        return result;
     }
 
     //

@@ -42,9 +42,78 @@ import java.util.UUID;
  *
  * @param <T>
  */
-class RepositoryObjectFactoryImpl<T extends RepositoryObject> implements DatabaseObjectFactory<T>, RepositoryImportService {
+class RepositoryObjectFactoryImpl<T extends RepositoryObject> implements DatabaseObjectFactory<T> {
     private static final String LOG_TAG = "RepositoryObjectFact";
     private static final boolean DEBUG = false;
+
+    /**
+     * Import service given to the object factory while an object is imported: it resolves the
+     * twincodes and owner of the imported object within the transaction of the import.
+     */
+    private final class ImportService implements RepositoryImportService {
+        @NonNull
+        private final Transaction mTransaction;
+
+        ImportService(@NonNull Transaction transaction) {
+
+            mTransaction = transaction;
+        }
+
+        @Override
+        public void importObject(@NonNull RepositoryObject object, @Nullable UUID twincodeFactoryId, @Nullable UUID twincodeInboundId,
+                                 @Nullable UUID twincodeOutboundId, @Nullable UUID peerTwincodeOutboundId,
+                                 @Nullable UUID ownerId) {
+            if (DEBUG) {
+                Log.d(LOG_TAG, "importObject: object=" + object + " twincodeFactoryId=" + twincodeFactoryId
+                        + " twincodeInboundId=" + twincodeInboundId + " twincodeOutboundId=" + twincodeOutboundId
+                        + " peerTwincodeOutboundId=" + peerTwincodeOutboundId + " ownerId=" + ownerId);
+            }
+
+            try {
+                if (twincodeOutboundId != null) {
+                    TwincodeOutbound twincodeOutbound = mDatabase.loadTwincodeOutbound(twincodeOutboundId);
+                    object.setTwincodeOutbound(twincodeOutbound);
+
+                    if (twincodeInboundId != null) {
+                        TwincodeInbound twincodeInbound = mDatabase.loadTwincodeInbound(twincodeInboundId);
+
+                        // The inbound twincode is not in the database but we are doing a database migration.
+                        // Look for the twincode in the old table and migrate that twincode to the new table.
+                        if (twincodeInbound == null && mServiceProvider.isMigrationRunning()) {
+                            twincodeInbound = mServiceProvider.loadLegacyTwincodeInbound(mTransaction, twincodeInboundId, twincodeOutbound, twincodeFactoryId);
+                        }
+
+                        // The inbound twincode must be associated with its outbound twincode: without it
+                        // the object is left without inbound twincode and it will be reported as invalid.
+                        if (twincodeInbound == null && twincodeOutbound != null) {
+                            List<AttributeNameValue> attributes = new ArrayList<>();
+                            twincodeInbound = mTransaction.storeTwincodeInbound(twincodeInboundId, twincodeOutbound,
+                                    twincodeFactoryId, attributes, 0, System.currentTimeMillis());
+                        }
+                        object.setTwincodeInbound(twincodeInbound);
+                    }
+                }
+                if (peerTwincodeOutboundId != null) {
+                    TwincodeOutbound twincodeOutbound = mDatabase.loadTwincodeOutbound(peerTwincodeOutboundId);
+                    object.setPeerTwincodeOutbound(twincodeOutbound);
+                }
+                if (ownerId != null) {
+                    DatabaseObject ownerObject = mDatabase.getCache(ownerId);
+                    if (ownerObject == null) {
+                        final RepositoryObjectFactoryImpl<RepositoryObject> dbOwnerFactory = getOwnerFactory();
+                        if (dbOwnerFactory != null) {
+                            ownerObject = mServiceProvider.loadObject(0, ownerId, dbOwnerFactory);
+                        }
+                    }
+                    if (ownerObject instanceof RepositoryObject) {
+                        object.setOwner((RepositoryObject) ownerObject);
+                    }
+                }
+            } catch (DatabaseException exception) {
+                Log.e(LOG_TAG, "Exception in importObject", exception);
+            }
+        }
+    }
 
     @NonNull
     private final DatabaseServiceImpl mDatabase;
@@ -52,7 +121,6 @@ class RepositoryObjectFactoryImpl<T extends RepositoryObject> implements Databas
     private final RepositoryServiceProvider mServiceProvider;
     @NonNull
     private final RepositoryObjectFactory<T> mFactory;
-    private Transaction mCurrentTransaction;
 
     RepositoryObjectFactoryImpl(@NonNull DatabaseServiceImpl databaseService,
                                 @NonNull RepositoryServiceProvider serviceProvider,
@@ -143,7 +211,10 @@ class RepositoryObjectFactoryImpl<T extends RepositoryObject> implements Databas
         long ownerId = cursor.getLong(offset + 6);
         List<AttributeNameValue> attributes = BinaryCompactDecoder.deserialize(content);
         mFactory.loadObject(object, name, description, attributes, modificationDate);
-        if (ownerId > 0 && object.getOwner() == null) {
+
+        // Link the owner when it is not known or when it has changed in the database.
+        final RepositoryObject owner = object.getOwner();
+        if (ownerId > 0 && (owner == null || owner.getDatabaseId().getId() != ownerId)) {
             final RepositoryObjectFactoryImpl<RepositoryObject> dbOwnerFactory = getOwnerFactory();
             if (dbOwnerFactory != null) {
                 DatabaseIdentifier ownerIdentifier = new DatabaseIdentifier(dbOwnerFactory, ownerId);
@@ -173,65 +244,9 @@ class RepositoryObjectFactoryImpl<T extends RepositoryObject> implements Databas
         return mFactory.toString();
     }
 
-    //
-    // Implementation for RepositoryImportService
-    //
-
-    @Override
-    public void importObject(@NonNull RepositoryObject object, @Nullable UUID twincodeFactoryId, @Nullable UUID twincodeInboundId,
-                             @Nullable UUID twincodeOutboundId, @Nullable UUID peerTwincodeOutboundId,
-                             @Nullable UUID ownerId) {
-        if (DEBUG) {
-            Log.d(LOG_TAG, "importObject: object=" + object + " twincodeFactoryId="
-                    + " twincodeInboundId=" + twincodeInboundId + " twincodeOutboundId=" + twincodeOutboundId
-                    + " peerTwincodeOutboundId=" + peerTwincodeOutboundId + " ownerId=" + ownerId);
-        }
-
-        try {
-            if (twincodeOutboundId != null) {
-                TwincodeOutbound twincodeOutbound = mDatabase.loadTwincodeOutbound(twincodeOutboundId);
-                object.setTwincodeOutbound(twincodeOutbound);
-
-                if (twincodeInboundId != null) {
-                    TwincodeInbound twincodeInbound = mDatabase.loadTwincodeInbound(twincodeInboundId);
-
-                    // The inbound twincode is not in the database but we are doing a database migration.
-                    // Look for the twincode in the old table and migrate that twincode to the new table.
-                    if (twincodeInbound == null && mServiceProvider.isMigrationRunning()) {
-                        twincodeInbound = mServiceProvider.loadLegacyTwincodeInbound(mCurrentTransaction, twincodeInboundId, twincodeOutbound, twincodeFactoryId);
-                    }
-                    if (twincodeInbound == null) {
-                        List<AttributeNameValue> attributes = new ArrayList<>();
-                        twincodeInbound = mCurrentTransaction.storeTwincodeInbound(twincodeInboundId, twincodeOutbound,
-                                twincodeFactoryId, attributes, 0, System.currentTimeMillis());
-                    }
-                    object.setTwincodeInbound(twincodeInbound);
-                }
-            }
-            if (peerTwincodeOutboundId != null) {
-                TwincodeOutbound twincodeOutbound = mDatabase.loadTwincodeOutbound(peerTwincodeOutboundId);
-                object.setPeerTwincodeOutbound(twincodeOutbound);
-            }
-            if (ownerId != null) {
-                DatabaseObject ownerObject = mDatabase.getCache(ownerId);
-                if (ownerObject == null) {
-                    final RepositoryObjectFactoryImpl<RepositoryObject> dbOwnerFactory = getOwnerFactory();
-                    if (dbOwnerFactory != null) {
-                        ownerObject = mServiceProvider.loadObject(0, ownerId, dbOwnerFactory);
-                    }
-                }
-                if (ownerObject instanceof RepositoryObject) {
-                    object.setOwner((RepositoryObject) ownerObject);
-                }
-            }
-        } catch (DatabaseException exception) {
-            Log.e(LOG_TAG, "Exception in importObject", exception);
-        }
-    }
-
     public void syncObject(@NonNull TwinlifeContext twinlifeContext, @NonNull RepositoryObject object, @NonNull Consumer<RepositoryObject> consumer) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "updateObject: object=" + object);
+            Log.d(LOG_TAG, "syncObject: object=" + object);
         }
 
         mFactory.syncObject(twinlifeContext, object, consumer);
@@ -250,17 +265,14 @@ class RepositoryObjectFactoryImpl<T extends RepositoryObject> implements Databas
     //
 
     @Nullable
-    synchronized RepositoryObject importObject(@NonNull Transaction transaction, @NonNull DatabaseIdentifier identifier,
-                                               @NonNull UUID uuid, @Nullable UUID key,
-                                               long creationDate, @NonNull List<BaseService.AttributeNameValue> attributes) {
-
-        try {
-            mCurrentTransaction = transaction;
-            return mFactory.importObject(this, identifier, uuid, key, creationDate, attributes);
-
-        } finally {
-            mCurrentTransaction = null;
+    RepositoryObject importObject(@NonNull Transaction transaction, @NonNull DatabaseIdentifier identifier,
+                                  @NonNull UUID uuid, @Nullable UUID key,
+                                  long creationDate, @NonNull List<BaseService.AttributeNameValue> attributes) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "importObject: identifier=" + identifier + " uuid=" + uuid + " key=" + key);
         }
+
+        return mFactory.importObject(new ImportService(transaction), identifier, uuid, key, creationDate, attributes);
     }
 
     @NonNull
@@ -268,7 +280,7 @@ class RepositoryObjectFactoryImpl<T extends RepositoryObject> implements Databas
                                        @Nullable List<AttributeNameValue> attributes,
                                        long modificationDate) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "storeObject: identifier=" + identifier + " twincodeId=" + uuid);
+            Log.d(LOG_TAG, "saveObject: identifier=" + identifier + " uuid=" + uuid);
         }
 
         return mFactory.createObject(identifier, uuid, modificationDate, null, null, attributes, modificationDate);

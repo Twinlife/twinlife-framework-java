@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2017-2023 twinlife SA.
+ *  Copyright (c) 2017-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -223,7 +223,7 @@ class AudioDescriptorImpl extends FileDescriptorImpl implements ConversationServ
         final String[] args = extract(content);
         mDuration = (int) extractLong(args, 0, 0);
         mEnd = extractLong(args, 1, 0);
-        mExtension = extractString(args, 2, null);
+        mExtension = checkExtension(extractString(args, 2, null));
     }
 
     //
@@ -263,22 +263,20 @@ class AudioDescriptorImpl extends FileDescriptorImpl implements ConversationServ
         }
 
         final String path = getPath();
-        if (path != null) {
-            File file = new File(filesDir, path);
-            Utils.deleteFile(LOG_TAG, file);
+        File file = new File(filesDir, path);
+        Utils.deleteFile(LOG_TAG, file);
 
-            int pos = path.lastIndexOf('.');
-            if (pos > 0) {
-                String datPath = path.substring(0, pos) + ".dat";
-                file = new File(filesDir, datPath);
-                Utils.deleteFile(LOG_TAG, file);
-            }
+        int pos = path.lastIndexOf('.');
+        if (pos > 0) {
+            String datPath = path.substring(0, pos) + ".dat";
+            file = new File(filesDir, datPath);
+            Utils.deleteFile(LOG_TAG, file);
         }
     }
 
     @Override
     @Nullable
-    String serialize() {
+    protected String serialize() {
 
         return mDuration + FIELD_SEPARATOR + super.serialize();
     }

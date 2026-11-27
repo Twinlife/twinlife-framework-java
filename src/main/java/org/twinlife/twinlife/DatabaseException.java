@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2022 twinlife SA.
+ *  Copyright (c) 2022-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -8,6 +8,8 @@
 
 package org.twinlife.twinlife;
 
+import androidx.annotation.NonNull;
+
 import java.io.IOException;
 
 /**
@@ -15,38 +17,30 @@ import java.io.IOException;
  */
 public class DatabaseException extends IOException {
 
+    private final ErrorCode mErrorCode;
+
     public DatabaseException() {
-
         super();
+        mErrorCode = ErrorCode.DATABASE_ERROR;
     }
 
-    public DatabaseException(Exception exception) {
-
+    public DatabaseException(Exception exception, @NonNull ErrorCode errorCode) {
         super(exception);
+        mErrorCode = errorCode;
     }
 
-    public DatabaseException(String message) {
-
+    public DatabaseException(String message, @NonNull ErrorCode errorCode) {
         super(message);
+        mErrorCode = errorCode;
     }
 
     /**
-     * Check if the error is caused by a database full.
-     *
-     * @return true if the database is full.
+     * Get the error code of this exception.
+     * @return the error code.
      */
-    public boolean isDatabaseFull() {
+    @NonNull
+    public ErrorCode getErrorCode() {
 
-        return false;
-    }
-
-    /**
-     * Check if the error is caused by some disk IO error.
-     *
-     * @return true if there was a disk IO error.
-     */
-    public boolean isDiskError() {
-
-        return false;
+        return mErrorCode;
     }
 }

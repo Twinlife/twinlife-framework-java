@@ -257,14 +257,14 @@ class ObjectDescriptorImpl extends DescriptorImpl implements ConversationService
     }
 
     @Override
-    int getFlags() {
+    protected int getFlags() {
 
         return (mCopyAllowed ? FLAG_COPY_ALLOWED : 0) | (mIsEdited ? FLAG_UPDATED : 0);
     }
 
     @Override
     @Nullable
-    String serialize() {
+    protected String serialize() {
 
         return mContent;
     }

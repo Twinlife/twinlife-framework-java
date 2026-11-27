@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2015-2022 twinlife SA.
+ *  Copyright (c) 2015-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -211,6 +211,9 @@ public class BinaryDecoder implements Decoder {
         if (length <= 0) {
             return "";
         }
+        if (length > MAX_STRING_LENGTH) {
+            throw new SerializerException("String too long");
+        }
 
         byte[] data = new byte[length];
         doReadBytes(data, 0, length);
@@ -239,8 +242,8 @@ public class BinaryDecoder implements Decoder {
             Log.d(LOG_TAG, "readBytes: buffer=" + buffer);
         }
 
-        int length = readInt();
-        ByteBuffer lBuffer;
+        final int length = readLength(MAX_DATA_LENGTH);
+        final ByteBuffer lBuffer;
         if (buffer != null && length <= buffer.capacity()) {
             lBuffer = buffer;
             lBuffer.clear();
@@ -283,12 +286,21 @@ public class BinaryDecoder implements Decoder {
             Log.d(LOG_TAG, "readAttributes");
         }
 
-        int count = readInt();
+        return readAttributes(0);
+    }
+
+    @Nullable
+    private List<BaseService.AttributeNameValue> readAttributes(int level) throws SerializerException {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "readAttributes level=" + level);
+        }
+
+        final int count = readLength(MAX_ATTRIBUTE_COUNT);
         if (count == 0) {
             return null;
         }
 
-        List<BaseService.AttributeNameValue> attributes = new ArrayList<>(count);
+        final List<BaseService.AttributeNameValue> attributes = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             String name = readString();
             BaseService.AttributeNameValue attr;
@@ -316,13 +328,17 @@ public class BinaryDecoder implements Decoder {
 
                 case 5:
                 {
-                    List<BaseService.AttributeNameValue> list = readAttributes();
+                    if (level >= 10) {
+                        throw new SerializerException("too many level of attributes");
+                    }
+
+                    List<BaseService.AttributeNameValue> list = readAttributes(level + 1);
                     if (list == null) {
                         list = new ArrayList<>();
                     }
                     attr = new BaseService.AttributeNameListValue(name, list);
                 }
-                    break;
+                break;
 
                 default:
                     throw new SerializerException("Unsupported attribute");

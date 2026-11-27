@@ -28,6 +28,11 @@ public interface Twincode {
     String CAPABILITIES = "capabilities";
     String ROSTER_ID = "rosterId";
 
+    // Maximum number of twincodes to refresh at once.
+    int MAX_REFRESH_TWINCODES = 20;
+    int MAX_TWINCODES = 256 * 1024;
+    int MAX_ATTRIBUTE_COUNT = 64; // Must be <= Decoder.MAX_ATTRIBUTE_COUNT
+
     enum TwincodeFacet {
         FACTORY, INBOUND, OUTBOUND, SWITCH
     }

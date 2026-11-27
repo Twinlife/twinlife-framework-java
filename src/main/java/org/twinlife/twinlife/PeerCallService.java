@@ -22,6 +22,9 @@ public interface PeerCallService extends BaseService<PeerCallService.ServiceObse
 
     String VERSION = "1.6.1";
 
+    // Hard limit of the maximum number of members in a call room.
+    int MAX_MEMBER_COUNT = 16;
+
     enum MemberStatus {
         NEW_MEMBER,
         NEW_MEMBER_NEED_SESSION,

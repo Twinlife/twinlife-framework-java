@@ -18,6 +18,8 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.twinlife.twinlife.AssertPoint;
+import org.twinlife.twinlife.BuildConfig;
+import org.twinlife.twinlife.Decoder;
 import org.twinlife.twinlife.ErrorCode;
 import org.twinlife.twinlife.Consumer;
 import org.twinlife.twinlife.ManagementService;
@@ -83,6 +85,10 @@ class PeerConnectionImpl implements PeerConnection.Observer, DataChannel.Observe
 
     private static final String LOG_TAG = "PeerConnectionImpl";
     private static final boolean DEBUG = false;
+
+    // Debug builds only: periodic "MEDIA_STATS" log of audio/video calls, checked by the Maestro call test.
+    private static final boolean MEDIA_STATS_LOG = BuildConfig.ENABLE_MEDIA_STATS_LOG;
+    private static final long MEDIA_STATS_LOG_PERIOD_MS = 5000;
 
     private static final int CONNECT_REPORT_VERSION = 3;
     private static final int STATS_REPORT_VERSION = 2;
@@ -491,6 +497,8 @@ class PeerConnectionImpl implements PeerConnection.Observer, DataChannel.Observe
     private ScheduledFuture<?> mRestartIce = null;
     @Nullable
     private ScheduledFuture<?> mFailedIce = null;
+    @Nullable
+    private ScheduledFuture<?> mMediaStatsLog = null;
     private long mLastSequenceId = 0;
     private int mSequenceId = 0;
 
@@ -882,7 +890,7 @@ class PeerConnectionImpl implements PeerConnection.Observer, DataChannel.Observe
         // Use a data only peer connection factory if this is a data-channel only connection.
         // We avoid the creation and initialization of audio threads, audio devices, codecs and WebRTC media engine.
         // However, if the media aware peer connection factory is available, we are going to use it.
-        mWithMedia = mOffer.audio || mOffer.video || mOffer.videoBell;
+        mWithMedia = mOffer.audio || mOffer.video;
         final Pair<PeerConnectionFactory, PeerConnection.RTCConfiguration> peerConnectionFactory = mPeerConnectionServiceImpl.getPeerConnectionFactory(mWithMedia);
         mStartTimestamp = SystemClock.elapsedRealtime();
         mDataChannelObserver = observer;
@@ -1519,6 +1527,10 @@ class PeerConnectionImpl implements PeerConnection.Observer, DataChannel.Observe
                 if (mFailedIce != null) {
                     mFailedIce.cancel(false);
                     mFailedIce = null;
+                }
+                if (MEDIA_STATS_LOG && mWithMedia && mMediaStatsLog == null) {
+                    mMediaStatsLog = mPeerConnectionExecutor.scheduleWithFixedDelay(this::logMediaStats,
+                            MEDIA_STATS_LOG_PERIOD_MS, MEDIA_STATS_LOG_PERIOD_MS, TimeUnit.MILLISECONDS);
                 }
                 break;
 
@@ -2195,6 +2207,15 @@ class PeerConnectionImpl implements PeerConnection.Observer, DataChannel.Observe
                 mOutDataFrames.add(frame);
             }
         } else if (opcode == OP_CONTINUATION) {
+            // Protect against mal-formed packets:
+            // - we must have received a OP_BINARY (=> mOutDataFrames must contain at least one frame),
+            // - we must not exceed 4Mb of data
+            // Note: this is a very very old legacy which should not occur.
+            // Don't close, don't report the error... black hole.
+            if (mOutDataFrames.isEmpty() || mOutDataFrames.size() > Decoder.MAX_DATA_LENGTH / MAX_FRAME_SIZE) {
+                mStatCounters[StatType.IQ_RECEIVE_ERROR_COUNT.ordinal()]++;
+                return;
+            }
             byte[] frame = new byte[buffer.data.capacity() - 1];
             buffer.data.get(frame, 0, frame.length);
             mOutDataFrames.add(frame);
@@ -2239,6 +2260,10 @@ class PeerConnectionImpl implements PeerConnection.Observer, DataChannel.Observe
         if (mFlushCandidates != null) {
             mFlushCandidates.cancel(false);
             mFlushCandidates = null;
+        }
+        if (mMediaStatsLog != null) {
+            mMediaStatsLog.cancel(false);
+            mMediaStatsLog = null;
         }
 
         releaseAudioTrack();
@@ -2912,5 +2937,56 @@ class PeerConnectionImpl implements PeerConnection.Observer, DataChannel.Observe
         }
 
         return "-:-:-:-:-";
+    }
+
+    private void logMediaStats() {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "logMediaStats id=" + mId);
+        }
+
+        final PeerConnection peerConnection = mPeerConnection;
+        if (peerConnection == null || isTerminated()) {
+            return;
+        }
+
+        peerConnection.getStats(this::onMediaStatsDelivered);
+    }
+
+    private void onMediaStatsDelivered(@NonNull RTCStatsReport statsReport) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "onMediaStatsDelivered id=" + mId);
+        }
+
+        // Cumulative counters since the start of the call: they must keep increasing while media flows.
+        long audioInBytes = 0;
+        long videoInBytes = 0;
+        long videoInFrames = 0;
+        long videoOutFrames = 0;
+        for (RTCStats stat : statsReport.getStatsMap().values()) {
+            final String type = stat.getType();
+            final Map<String, Object> members = stat.getMembers();
+            final Object kind = members.get("kind");
+            if ("inbound-rtp".equals(type)) {
+                if ("audio".equals(kind)) {
+                    audioInBytes += longMember(members, "bytesReceived");
+                } else if ("video".equals(kind)) {
+                    videoInBytes += longMember(members, "bytesReceived");
+                    videoInFrames += longMember(members, "framesDecoded");
+                }
+            } else if ("outbound-rtp".equals(type) && "video".equals(kind)) {
+                videoOutFrames += longMember(members, "framesEncoded");
+            }
+        }
+
+        if (MEDIA_STATS_LOG) {
+            Log.i(LOG_TAG, "MEDIA_STATS id=" + mId + " audioInBytes=" + audioInBytes + " videoInBytes=" + videoInBytes
+                    + " videoInFrames=" + videoInFrames + " videoOutFrames=" + videoOutFrames);
+        }
+    }
+
+    private static long longMember(@NonNull Map<String, Object> members, @NonNull String name) {
+
+        final Object value = members.get(name);
+        return value instanceof Number ? ((Number) value).longValue() : 0;
     }
 }

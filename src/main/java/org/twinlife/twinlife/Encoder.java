@@ -23,6 +23,20 @@ public interface Encoder {
 
     void writeInt(int value) throws SerializerException;
 
+    /**
+     * Write a length value which must be in the range [0..max].
+     * @param value the length value.
+     * @param max the maximum length allowed.
+     * @throws SerializerException if the length is invalid or some serialization error occurred.
+     */
+    default void writeLength(int value, int max) throws SerializerException {
+        if (value < 0 || value > max) {
+            throw new SerializerException("invalid length");
+        }
+
+        writeInt(value);
+    }
+
     void writeLong(long value) throws SerializerException;
 
     void writeUUID(@NonNull UUID value) throws SerializerException;

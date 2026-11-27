@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2015-2023 twinlife SA.
+ *  Copyright (c) 2015-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -13,7 +13,6 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import android.util.Log;
 
-import org.twinlife.twinlife.ConversationService;
 import org.twinlife.twinlife.ConversationService.Conversation;
 import org.twinlife.twinlife.DatabaseIdentifier;
 import org.twinlife.twinlife.Permission;
@@ -24,10 +23,11 @@ import org.twinlife.twinlife.TwincodeInbound;
 import org.twinlife.twinlife.TwincodeOutbound;
 import org.twinlife.twinlife.TwinlifeImpl;
 import org.twinlife.twinlife.database.DatabaseObjectImpl;
+import org.twinlife.twinlife.modules.ConversationEndpoint;
 
 import java.util.UUID;
 
-public class ConversationImpl extends DatabaseObjectImpl implements ConversationService.Conversation {
+public class ConversationImpl extends DatabaseObjectImpl implements ConversationEndpoint {
     private static final String LOG_TAG = "ConversationImpl";
     private static final boolean DEBUG = false;
 
@@ -302,7 +302,8 @@ public class ConversationImpl extends DatabaseObjectImpl implements Conversation
         return mResourceId;
     }
 
-    void setIsActive(boolean isActive) {
+    @Override
+    public void setIsActive(boolean isActive) {
 
         mIsActive = isActive;
     }
@@ -312,14 +313,14 @@ public class ConversationImpl extends DatabaseObjectImpl implements Conversation
         return mPermissions;
     }
 
-    @Override
     @NonNull
     public Permission getPermission() {
 
         return new Permission(mPermissions);
     }
 
-    void touch() {
+    @Override
+    public void touch() {
 
         if (mConnection != null) {
             mConnection.touch();
@@ -336,8 +337,9 @@ public class ConversationImpl extends DatabaseObjectImpl implements Conversation
         }
     }
 
+    @Override
     @Nullable
-    ConversationConnection getConnection() {
+    public ConversationConnection getConnection() {
 
         return mConnection;
     }
@@ -364,6 +366,11 @@ public class ConversationImpl extends DatabaseObjectImpl implements Conversation
             if (twincodeOutbound.getId().compareTo(getPeerTwincodeOutboundId()) > 0) {
                 return null;
             }
+
+            // Our outgoing P2P is being opened but the incoming P2P wins: accept it on the same connection.
+            // The outgoing P2P is still tracked by this connection and when it is closed (BUSY from the peer
+            // or open timeout), the connection remains alive for the incoming P2P.
+            return mConnection;
         }
 
         // Incoming P2P is accepted, create the connection instance.

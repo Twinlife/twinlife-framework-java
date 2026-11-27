@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2022-2024 twinlife SA.
+ *  Copyright (c) 2022-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -60,23 +60,7 @@ class CancelFeatureIQ extends BinaryPacketIQ {
             super.serialize(serializerFactory, encoder, object);
 
             CancelFeatureIQ cancelFeatureIQ = (CancelFeatureIQ) object;
-
-            switch (cancelFeatureIQ.merchantId) {
-                case MERCHANT_GOOGLE:
-                    encoder.writeEnum(1);
-                    break;
-
-                case MERCHANT_EXTERNAL:
-                    encoder.writeEnum(2);
-                    break;
-
-                case MERCHANT_HUAWEI:
-                    encoder.writeEnum(3);
-                    break;
-
-                default:
-                    throw new SerializerException();
-            }
+            encoder.writeEnum(cancelFeatureIQ.merchantId.toInt());
             encoder.writeString(cancelFeatureIQ.purchaseToken);
             encoder.writeString(cancelFeatureIQ.purchaseOrderId);
         }

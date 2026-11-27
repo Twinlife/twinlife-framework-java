@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2023-2024 twinlife SA.
+ *  Copyright (c) 2023-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -14,6 +14,7 @@ public enum DatabaseTable {
     TABLE_TWINCODE_KEYS,
     TABLE_SECRET_KEYS,
     TABLE_REPOSITORY_OBJECT,
+    TABLE_REPOSITORY_CONTENT,
     TABLE_CONVERSATION,
     TABLE_DESCRIPTOR,
     TABLE_ANNOTATION,
@@ -21,5 +22,7 @@ public enum DatabaseTable {
     TABLE_NOTIFICATION,
     TABLE_OPERATION,
     TABLE_IMAGE,
-    SEQUENCE
+    SEQUENCE,
+    TABLE_KRED_NOTE,
+    TABLE_KRED_TRANSACTION
 }

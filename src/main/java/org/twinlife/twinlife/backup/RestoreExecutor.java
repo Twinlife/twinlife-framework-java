@@ -176,7 +176,7 @@ class RestoreExecutor {
         Uri uri = Uri.parse(mBackupPath);
         if (uri.getPath() == null) {
             Log.e(LOG_TAG, "Backup file path " + mBackupPath + " is invalid");
-            mBackupService.onRestoreError(BackupService.ErrorCode.INVALID_FILE, ErrorCode.FILE_NOT_FOUND);
+            handleErrorAndTerminate(BackupService.ErrorCode.INVALID_FILE, ErrorCode.FILE_NOT_FOUND);
             return;
         }
 
@@ -184,7 +184,7 @@ class RestoreExecutor {
             mInputStream = new FileInputStream(uri.getPath());
         } catch (FileNotFoundException e) {
             Log.e(LOG_TAG, "Backup file path " + mBackupPath + " is invalid");
-            mBackupService.onRestoreError(BackupService.ErrorCode.INVALID_FILE, ErrorCode.FILE_NOT_FOUND);
+            handleErrorAndTerminate(BackupService.ErrorCode.INVALID_FILE, ErrorCode.FILE_NOT_FOUND);
             return;
         }
         mDecoder = new BinaryDecoder(mInputStream);
@@ -194,18 +194,13 @@ class RestoreExecutor {
             mBackupHeaderInfo = new BackupHeaderHandler(BackupConfig.FILE_SIGNATURE).restore(mDecoder, false);
         } catch (Throwable t) {
             Log.e(LOG_TAG, "Couldn't decode BackupHeaderInfo", t);
-            mBackupService.onRestoreError(BackupService.ErrorCode.INVALID_FILE, ErrorCode.FILE_NOT_SUPPORTED);
+            handleErrorAndTerminate(BackupService.ErrorCode.INVALID_FILE, ErrorCode.FILE_NOT_SUPPORTED);
             return;
         }
 
         if (mBackupHeaderInfo == null) {
             Log.e(LOG_TAG, "Couldn't restore BackupHeaderInfo");
-            mBackupService.onRestoreError(BackupService.ErrorCode.INVALID_FILE, ErrorCode.FILE_NOT_SUPPORTED);
-            try {
-                mInputStream.close();
-            } catch (IOException e) {
-                Log.e(LOG_TAG, "Couldn't close mInputStream", e);
-            }
+            handleErrorAndTerminate(BackupService.ErrorCode.INVALID_FILE, ErrorCode.FILE_NOT_SUPPORTED);
             return;
         }
 
@@ -219,12 +214,12 @@ class RestoreExecutor {
         }
 
         if (errorCode != ErrorCode.SUCCESS || derivedServerKeyInfo == null) {
-            handleErrorAndCancel(BackupService.ErrorCode.KEY_GEN_FAILED, errorCode);
+            handleErrorAndTerminate(BackupService.ErrorCode.KEY_GEN_FAILED, errorCode);
             return;
         }
 
         if (mBackupHeaderInfo == null) {
-            handleErrorAndCancel(BackupService.ErrorCode.INTERNAL_ERROR, ErrorCode.LIBRARY_ERROR);
+            handleErrorAndTerminate(BackupService.ErrorCode.INTERNAL_ERROR, ErrorCode.LIBRARY_ERROR);
             return;
         }
 
@@ -238,7 +233,7 @@ class RestoreExecutor {
         setRestoreState(RestoreState.RESTORE_ACCOUNT);
 
         if (mInputStream == null) {
-            handleErrorAndCancel(BackupService.ErrorCode.IO_ERROR, ErrorCode.LIBRARY_ERROR);
+            handleErrorAndTerminate(BackupService.ErrorCode.IO_ERROR, ErrorCode.LIBRARY_ERROR);
             return;
         }
 
@@ -246,7 +241,7 @@ class RestoreExecutor {
         mInputStream = mTwinlifeImpl.getCryptoService().wrapCryptoInputStream(mInputStream, derivedServerKeyInfo.derivedServerKey);
 
         if (mInputStream == null) {
-            handleErrorAndCancel(BackupService.ErrorCode.KEY_GEN_FAILED, ErrorCode.DECRYPT_ERROR);
+            handleErrorAndTerminate(BackupService.ErrorCode.KEY_GEN_FAILED, ErrorCode.DECRYPT_ERROR);
             return;
         }
 
@@ -256,7 +251,7 @@ class RestoreExecutor {
 
         if (backupHeaderInfo == null) {
             Log.e(LOG_TAG, "No BackupHeaderInfo");
-            handleErrorAndCancel(BackupService.ErrorCode.INTERNAL_ERROR, ErrorCode.LIBRARY_ERROR);
+            handleErrorAndTerminate(BackupService.ErrorCode.INTERNAL_ERROR, ErrorCode.LIBRARY_ERROR);
             return;
         }
 
@@ -266,12 +261,12 @@ class RestoreExecutor {
             UUID accountConfId = mDecoder.readUUID();
             if (!accountConfId.equals(AccountSecuredConfigurationHandler.SCHEMA_ID)) {
                 Log.e(LOG_TAG, "Expected AccountSecuredConfiguration schema ID but got: " + accountConfId);
-                handleErrorAndCancel(BackupService.ErrorCode.INVALID_KEY, ErrorCode.DECRYPT_ERROR);
+                handleErrorAndTerminate(BackupService.ErrorCode.INVALID_KEY, ErrorCode.DECRYPT_ERROR);
                 return;
             }
         } catch (Throwable t) {
             Log.e(LOG_TAG, "Error occurred while restoring account configuration", t);
-            handleErrorAndCancel(BackupService.ErrorCode.INVALID_KEY, ErrorCode.DECRYPT_ERROR);
+            handleErrorAndTerminate(BackupService.ErrorCode.INVALID_KEY, ErrorCode.DECRYPT_ERROR);
             return;
         }
 
@@ -279,13 +274,13 @@ class RestoreExecutor {
             accountConfiguration = new AccountSecuredConfigurationHandler(mTwinlifeImpl.getConfigurationService()).restore(mDecoder, false);
             if (accountConfiguration == null) {
                 Log.e(LOG_TAG, "Couldn't restore AccountSecuredConfiguration");
-                handleErrorAndCancel(BackupService.ErrorCode.INVALID_FILE, ErrorCode.DECRYPT_ERROR);
+                handleErrorAndTerminate(BackupService.ErrorCode.INVALID_FILE, ErrorCode.DECRYPT_ERROR);
                 return;
             }
             mAccountConfiguration = accountConfiguration;
         } catch (Throwable t) {
             Log.e(LOG_TAG, "Error occurred while restoring account configuration", t);
-            handleErrorAndCancel(BackupService.ErrorCode.INVALID_FILE, ErrorCode.DECRYPT_ERROR);
+            handleErrorAndTerminate(BackupService.ErrorCode.INVALID_FILE, ErrorCode.DECRYPT_ERROR);
             return;
         }
 
@@ -297,7 +292,13 @@ class RestoreExecutor {
                 executeIfNotCancelled(() -> {
                     if (authErrorCode != ErrorCode.SUCCESS) {
                         Log.e(LOG_TAG, "Restore auth failed: " + authErrorCode);
-                        handleErrorAndCancel(BackupService.ErrorCode.REVOKED, authErrorCode);
+                        handleErrorAndTerminate(BackupService.ErrorCode.REVOKED, authErrorCode);
+
+                        // No answer from the server: we don't know whether it has replaced the session,
+                        // disconnect to get a clean one.
+                        if (authErrorCode == ErrorCode.TWINLIFE_OFFLINE) {
+                            mTwinlifeImpl.disconnect();
+                        }
                         return;
                     }
 
@@ -326,26 +327,34 @@ class RestoreExecutor {
             return;
         }
 
-        mTwinlifeImpl.getAccountServiceImpl().getAllBackups((status, backupInfos) -> {
-            if (status != ErrorCode.SUCCESS || backupInfos == null) {
-                cancel(BackupService.TerminateReason.ERROR);
-                return;
-            }
+        mTwinlifeImpl.getAccountServiceImpl().getAllBackups((status, backupInfos) ->
+                executeIfNotCancelled(() -> onGetAllBackups(status, backupInfos)));
+    }
 
-            if (!backupInfos.isEmpty() && mBackupHeaderInfo != null) {
-                BackupInfo lastBackupInfo = null;
+    private void onGetAllBackups(@NonNull ErrorCode status, @Nullable List<BackupInfo> backupInfos) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "onGetAllBackups: status=" + status);
+        }
 
-                for (BackupInfo backupInfo : backupInfos) {
-                    if (lastBackupInfo == null || lastBackupInfo.creationDate < backupInfo.creationDate) {
-                        lastBackupInfo = backupInfo;
-                    }
+        if (status != ErrorCode.SUCCESS || backupInfos == null) {
+            Log.e(LOG_TAG, "Error while getting backups: " + status);
+            handleErrorAndCancel(BackupService.ErrorCode.INTERNAL_ERROR, status);
+            return;
+        }
+
+        if (!backupInfos.isEmpty() && mBackupHeaderInfo != null) {
+            BackupInfo lastBackupInfo = null;
+
+            for (BackupInfo backupInfo : backupInfos) {
+                if (lastBackupInfo == null || lastBackupInfo.creationDate < backupInfo.creationDate) {
+                    lastBackupInfo = backupInfo;
                 }
-
-                mBackupService.onBackupHeader(mBackupHeaderInfo, lastBackupInfo.id, lastBackupInfo.creationDate);
             }
 
-            restoreData();
-        });
+            mBackupService.onBackupHeader(mBackupHeaderInfo, lastBackupInfo.id, lastBackupInfo.creationDate);
+        }
+
+        restoreData();
     }
 
     private void restoreData() {
@@ -475,6 +484,22 @@ class RestoreExecutor {
 
                     List<RepositoryObject> localObjects = mTwinlifeImpl.getRepositoryServiceImpl().getLocalObjects(mSupportedSchemaIds);
 
+                    // Profiles, contacts and groups all have a twincode: a restored database without any
+                    // of them is empty or unusable.  Reject it now while the restore can still be rolled back,
+                    // otherwise the commit would also delete every twincode of the account on the server.
+                    boolean hasTwincodeObject = false;
+                    for (RepositoryObject object : localObjects) {
+                        if (object.getTwincodeOutbound() != null) {
+                            hasTwincodeObject = true;
+                            break;
+                        }
+                    }
+                    if (!hasTwincodeObject) {
+                        Log.e(LOG_TAG, "No object or twincode in the restored database, this should not happen.");
+                        handleErrorAndCancel(BackupService.ErrorCode.EMPTY_DATABASE, ErrorCode.FILE_NOT_SUPPORTED);
+                        return;
+                    }
+
                     // Remove local twincodes that don't belong to us. We can't use isOwner() as twincodes created before 2025 don't have the OWNER flag.
                     for (Iterator<TwincodeOutbound> localTwincodesIt = localTwincodes.iterator(); localTwincodesIt.hasNext(); ) {
                         boolean found = false;
@@ -487,7 +512,7 @@ class RestoreExecutor {
                             }
                         }
 
-                        if (found) {
+                        if (!found) {
                             localTwincodesIt.remove();
                         }
                     }
@@ -560,58 +585,87 @@ class RestoreExecutor {
         }
 
         executeIfNotCancelled(() -> {
-            setRestoreState(RestoreState.COMMIT);
-
-            mTwinlifeImpl.getAccountServiceImpl().commitRestore((errorCode, restoreCount) -> {
-
-                if (errorCode != ErrorCode.SUCCESS || restoreCount == null) {
-                    Log.e(LOG_TAG, "Error while committing restore: " + errorCode);
-
-                    if (errorCode == ErrorCode.TWINLIFE_OFFLINE) {
-                        if (mAccountConfiguration == null || mBackupHeaderInfo == null) {
-                            Log.e(LOG_TAG, "Missing data to retry auth: mAccountConfiguration=" + mAccountConfiguration + ", mBackupHeaderInfo=" + mBackupHeaderInfo);
-                        } else if (mRetryReconnect-- > 0) {
-                            mTwinlifeImpl.getAccountServiceImpl().onDisconnect();
-                            mTwinlifeImpl.getAccountServiceImpl().restoreChallenge(mAccountConfiguration, mBackupHeaderInfo.backupId, (authErrorCode, nothing) -> {
-                                // Ignore the result, we'll try to reconnect again a couple of times if AccountServiceImpl.commitRestore() fails again.
-                                executeIfNotCancelled(this::commit);
-                            });
-                            return;
-                        }
-                    }
-
-                    handleErrorAndCancel(BackupService.ErrorCode.INTERNAL_ERROR, errorCode);
+            synchronized (this) {
+                if (getRestoreState() != RestoreState.WAIT_CONFIRM) {
+                    Log.e(LOG_TAG, "Expected state WAIT_CONFIRM, got "+getRestoreState()+", aborting commit");
                     return;
                 }
+                setRestoreState(RestoreState.SERVER_COMMIT);
+            }
 
-                ConfigurationService.SecuredConfiguration accountConfiguration = mAccountConfiguration;
-                if (accountConfiguration == null) {
-                    Log.e(LOG_TAG, "Error while committing restore: no SecuredAccountConfiguration");
-                    handleErrorAndCancel(BackupService.ErrorCode.INTERNAL_ERROR, ErrorCode.LIBRARY_ERROR);
-                    return;
-                }
-
-                ErrorCode imagesErrorCode = mTwinlifeImpl.getImageServiceImpl().commitRestoredImages();
-                if (imagesErrorCode != ErrorCode.SUCCESS) {
-                    Log.e(LOG_TAG, "Error while committing restored images");
-                    handleErrorAndCancel(BackupService.ErrorCode.IO_ERROR, ErrorCode.NO_STORAGE_SPACE);
-                    return;
-                }
-
-                boolean dbMoveSuccess = mTwinlifeImpl.commitRestoredDatabase();
-                if (!dbMoveSuccess) {
-                    Log.e(LOG_TAG, "Could not move restored DB to main DB");
-                    handleErrorAndCancel(BackupService.ErrorCode.IO_ERROR, ErrorCode.DATABASE_ERROR);
-                    return;
-                }
-
-                mTwinlifeImpl.getAccountServiceImpl().removeRestoreAccountSecuredConfiguration();
-                mTwinlifeImpl.getAccountServiceImpl().restoreAccountSecuredConfiguration(accountConfiguration, restoreCount);
-
-                prepareObjectsForUpdate();
-                updateObjectsAfterRestore();
-            });
+            sendCommitRestore();
         });
+    }
+
+    private void sendCommitRestore() {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "sendCommitRestore");
+        }
+
+        mTwinlifeImpl.getAccountServiceImpl().commitRestore((errorCode, restoreCount) ->
+                executeIfNotCancelled(() -> onCommitRestore(errorCode, restoreCount)));
+    }
+
+    private void onCommitRestore(@NonNull ErrorCode errorCode, @Nullable Integer restoreCount) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "onCommitRestore: errorCode=" + errorCode + " restoreCount=" + restoreCount);
+        }
+
+        if (errorCode != ErrorCode.SUCCESS || restoreCount == null) {
+            Log.e(LOG_TAG, "Error while committing restore: " + errorCode);
+
+            if (errorCode == ErrorCode.TWINLIFE_OFFLINE) {
+                if (mAccountConfiguration == null || mBackupHeaderInfo == null) {
+                    Log.e(LOG_TAG, "Missing data to retry auth: mAccountConfiguration=" + mAccountConfiguration + ", mBackupHeaderInfo=" + mBackupHeaderInfo);
+                } else if (mRetryReconnect-- > 0) {
+                    mTwinlifeImpl.getAccountServiceImpl().onDisconnect();
+                    mTwinlifeImpl.getAccountServiceImpl().restoreChallenge(mAccountConfiguration, mBackupHeaderInfo.backupId, (authErrorCode, nothing) -> {
+                        // Ignore the result, we'll try to reconnect again a couple of times if AccountServiceImpl.commitRestore() fails again.
+                        executeIfNotCancelled(this::sendCommitRestore);
+                    });
+                    return;
+                }
+            }
+
+            handleErrorAndCancel(BackupService.ErrorCode.INTERNAL_ERROR, errorCode);
+            return;
+        }
+
+        // The server has accepted the commit: from there the restore cannot be rolled back on the server.
+        synchronized (this) {
+            if (getRestoreState() != RestoreState.SERVER_COMMIT) {
+                Log.w(LOG_TAG, "Restore terminated while committing, ignoring commit result");
+                return;
+            }
+            setRestoreState(RestoreState.LOCAL_COMMIT);
+        }
+
+        ConfigurationService.SecuredConfiguration accountConfiguration = mAccountConfiguration;
+        if (accountConfiguration == null) {
+            Log.e(LOG_TAG, "Error while committing restore: no SecuredAccountConfiguration");
+            handleErrorAndCancel(BackupService.ErrorCode.INTERNAL_ERROR, ErrorCode.LIBRARY_ERROR);
+            return;
+        }
+
+        ErrorCode imagesErrorCode = mTwinlifeImpl.getImageServiceImpl().commitRestoredImages();
+        if (imagesErrorCode != ErrorCode.SUCCESS) {
+            Log.e(LOG_TAG, "Error while committing restored images");
+            handleErrorAndCancel(BackupService.ErrorCode.IO_ERROR, ErrorCode.NO_STORAGE_SPACE);
+            return;
+        }
+
+        boolean dbMoveSuccess = mTwinlifeImpl.commitRestoredDatabase();
+        if (!dbMoveSuccess) {
+            Log.e(LOG_TAG, "Could not move restored DB to main DB");
+            handleErrorAndCancel(BackupService.ErrorCode.IO_ERROR, ErrorCode.DATABASE_ERROR);
+            return;
+        }
+
+        mTwinlifeImpl.getAccountServiceImpl().removeRestoreAccountSecuredConfiguration();
+        mTwinlifeImpl.getAccountServiceImpl().restoreAccountSecuredConfiguration(accountConfiguration, restoreCount);
+
+        prepareObjectsForUpdate();
+        updateObjectsAfterRestore();
     }
 
     private void prepareObjectsForUpdate() {
@@ -759,7 +813,16 @@ class RestoreExecutor {
     }
 
     void requestCancel() {
-        setRestoreState(RestoreState.CANCEL);
+        synchronized (this) {
+            if (!getRestoreState().isCancelable()) {
+                if (DEBUG) {
+                    Log.d(LOG_TAG, "Already commited, abort cancel");
+                }
+                return;
+            }
+            setRestoreState(RestoreState.CANCEL);
+        }
+
         if (!mExecutor.isShutdown()) {
             try {
                 mExecutor.execute(() -> cancel(BackupService.TerminateReason.CANCEL));
@@ -774,9 +837,12 @@ class RestoreExecutor {
             Log.d(LOG_TAG, "cancel");
         }
 
-        if (getRestoreState() == RestoreState.TERMINATED) {
+        // SERVER_COMMIT and LOCAL_COMMIT are not checked here: the commit can still fail, either before
+        // the server accepts it or while the images and the database are moved on the device.
+        final RestoreState restoreState = getRestoreState();
+        if (restoreState == RestoreState.TERMINATED || restoreState == RestoreState.SYNCING_OBJECTS) {
             if (DEBUG) {
-                Log.d(LOG_TAG, "Already terminated, abort cancel");
+                Log.d(LOG_TAG, "Already terminated or database commited, abort cancel");
             }
             return;
         }
@@ -794,10 +860,12 @@ class RestoreExecutor {
             }
         }
 
-        mTwinlifeImpl.getAccountServiceImpl().rollbackRestore((errorCode, restoreCount) -> {
-            // NOOP, the restore is canceled so we don't update the incarnation count.
-        });
-
+        // Once the server has commited the restore, only the device is cleaned up.
+        if (restoreState != RestoreState.LOCAL_COMMIT) {
+            mTwinlifeImpl.getAccountServiceImpl().rollbackRestore((errorCode, restoreCount) -> {
+                // NOOP, the restore is canceled so we don't update the incarnation count.
+            });
+        }
 
         boolean dbDeleted = mTwinlifeImpl.deleteRestoredDatabase();
 
@@ -860,6 +928,28 @@ class RestoreExecutor {
         mHandlers.put(TwincodeInboundHandler.SCHEMA_ID, new TwincodeInboundHandler(mTwinlifeImpl.getTwincodeInboundServiceImpl(), mTwinlifeImpl.getTwincodeOutboundServiceImpl()));
         mHandlers.put(RepositoryObjectHandler.SCHEMA_ID, new RepositoryObjectHandler(mTwinlifeImpl.getRepositoryServiceImpl(), mSupportedSchemaIds));
         mHandlers.put(ImageHandler.SCHEMA_ID, new ImageHandler(mTwinlifeImpl.getImageServiceImpl(), filesDir));
+    }
+
+    /**
+     * Terminate a restore which failed before anything was started on the server or in the database.
+     */
+    private void handleErrorAndTerminate(@NonNull BackupService.ErrorCode backupError, @NonNull ErrorCode baseError) {
+        Log.e(LOG_TAG, "handleErrorAndTerminate: backupError=" + backupError + " baseError=" + baseError);
+
+        mBackupService.onRestoreError(backupError, baseError);
+
+        if (mInputStream != null) {
+            try {
+                mInputStream.close();
+            } catch (IOException e) {
+                Log.w(LOG_TAG, "Could not close mInputStream", e);
+            }
+            mInputStream = null;
+        }
+
+        setRestoreState(RestoreState.TERMINATED);
+        mBackupService.onTerminateRestore(BackupService.TerminateReason.ERROR);
+        mExecutor.shutdown();
     }
 
     private void handleErrorAndCancel(@NonNull BackupService.ErrorCode backupError, @NonNull ErrorCode baseError) {

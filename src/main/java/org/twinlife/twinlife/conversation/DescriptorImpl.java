@@ -105,7 +105,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-class DescriptorImpl implements ConversationService.Descriptor {
+public class DescriptorImpl implements ConversationService.Descriptor {
     private static final String LOG_TAG = "DescriptorImpl";
     private static final boolean DEBUG = false;
 
@@ -121,7 +121,7 @@ class DescriptorImpl implements ConversationService.Descriptor {
     // PollDescriptor
     static final int FLAG_MULTIPLE_CHOICES = 0x80;
 
-    static final String FIELD_SEPARATOR = "\n";
+    protected static final String FIELD_SEPARATOR = "\n";
 
     static class DescriptorImplSerializer_4 extends Serializer {
 
@@ -254,8 +254,8 @@ class DescriptorImpl implements ConversationService.Descriptor {
         mPeerDeletedTimestamp = peerDeletedTimestamp;
     }
 
-    DescriptorImpl(@NonNull DescriptorId descriptorId, long cid, long expireTimeout, @Nullable UUID sendTo,
-                   @Nullable DescriptorId replyTo) {
+    public DescriptorImpl(@NonNull DescriptorId descriptorId, long cid, long expireTimeout, @Nullable UUID sendTo,
+                          @Nullable DescriptorId replyTo) {
         if (DEBUG) {
             Log.d(LOG_TAG, "DescriptorImpl: descriptorId=" + descriptorId + " cid=" + cid);
         }
@@ -295,9 +295,9 @@ class DescriptorImpl implements ConversationService.Descriptor {
         mExpireTimeout = expireTimeout;
     }
 
-    DescriptorImpl(@NonNull DescriptorId descriptorId, long cid, @Nullable UUID sendTo,
-                   @Nullable DescriptorId replyTo, long creationDate, long sendDate, long receiveDate,
-                   long readDate, long updateDate, long peerDeleteDate, long deleteDate, long expireTimeout) {
+    protected DescriptorImpl(@NonNull DescriptorId descriptorId, long cid, @Nullable UUID sendTo,
+                             @Nullable DescriptorId replyTo, long creationDate, long sendDate, long receiveDate,
+                             long readDate, long updateDate, long peerDeleteDate, long deleteDate, long expireTimeout) {
         if (DEBUG) {
             Log.d(LOG_TAG, "DescriptorImpl: descriptorId=" + descriptorId + " cid=" + cid);
         }
@@ -359,7 +359,7 @@ class DescriptorImpl implements ConversationService.Descriptor {
     DescriptorImpl createForward(@NonNull DescriptorId descriptorId, long conversationId, long expireTimeout,
                                  @Nullable UUID sendTo, boolean copyAllowed) {
 
-        throw new IllegalArgumentException("invalid call");
+        return null;
     }
 
     /*
@@ -371,6 +371,15 @@ class DescriptorImpl implements ConversationService.Descriptor {
     public Type getType() {
 
         return Type.DESCRIPTOR;
+    }
+
+    /**
+     * Get the descriptor code that identifies the descriptor type within the database.
+     * @return the descriptor code.
+     */
+    public int getDescriptorCode() {
+
+        return getType().getCode();
     }
 
     @Override
@@ -845,23 +854,23 @@ class DescriptorImpl implements ConversationService.Descriptor {
     }
 
     @Nullable
-    String serialize() {
+    protected String serialize() {
 
         return null;
     }
 
-    int getFlags() {
+    protected int getFlags() {
 
         return 0;
     }
 
-    long getValue() {
+    protected long getValue() {
 
         return 0;
     }
 
     @Nullable
-    static String[] extract(@Nullable String content) {
+    protected static String[] extract(@Nullable String content) {
         if (DEBUG) {
             Log.d(LOG_TAG, "extract: content=" + content);
         }
@@ -873,7 +882,68 @@ class DescriptorImpl implements ConversationService.Descriptor {
         return content.split(FIELD_SEPARATOR);
     }
 
-    static long extractLong(@Nullable String[] args, int pos, long defaultValue) {
+    /**
+     * Append a string field to the serialized content.  The FIELD_SEPARATOR and the '\\' escape character
+     * are escaped so that the string field can contain any character (file name, poll question and labels, ...).
+     * The string is restored by `extractString()`.
+     *
+     * @param sb the string builder holding the serialized content.
+     * @param value the string to append (nothing is appended for null).
+     */
+    protected static void appendString(@NonNull StringBuilder sb, @Nullable String value) {
+
+        if (value == null) {
+            return;
+        }
+
+        for (int i = 0; i < value.length(); i++) {
+            final char c = value.charAt(i);
+            if (c == '\n') {
+                sb.append("\\n");
+            } else if (c == '\\') {
+                sb.append("\\\\");
+            } else {
+                sb.append(c);
+            }
+        }
+    }
+
+    /**
+     * Restore a string field appended by `appendString()`.  A '\\' which is not followed by 'n' or '\\'
+     * is kept as is to read the content saved before the string fields were escaped.
+     *
+     * @param value the escaped string.
+     * @return the string with the '\n' and '\\' characters restored.
+     */
+    @NonNull
+    private static String unescapeString(@NonNull String value) {
+
+        if (value.indexOf('\\') < 0) {
+            return value;
+        }
+
+        final StringBuilder sb = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            final char c = value.charAt(i);
+            if (c == '\\' && i + 1 < value.length()) {
+                final char next = value.charAt(i + 1);
+                if (next == 'n') {
+                    sb.append('\n');
+                    i++;
+                    continue;
+                }
+                if (next == '\\') {
+                    sb.append('\\');
+                    i++;
+                    continue;
+                }
+            }
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    protected static long extractLong(@Nullable String[] args, int pos, long defaultValue) {
         if (DEBUG) {
             Log.d(LOG_TAG, "extractLong: args=" + Arrays.toString(args) + " pos=" + pos + " defaultValue=" + defaultValue);
         }
@@ -909,7 +979,7 @@ class DescriptorImpl implements ConversationService.Descriptor {
 
     @Contract(value = "null, _, null -> null ; _, _, !null -> !null", pure = true)
     @Nullable
-    static String extractString(@Nullable String[] args, int pos, @Nullable String defaultValue) {
+    protected static String extractString(@Nullable String[] args, int pos, @Nullable String defaultValue) {
         if (DEBUG) {
             Log.d(LOG_TAG, "extractString: args=" + Arrays.toString(args) + " pos=" + pos + " defaultValue=" + defaultValue);
         }
@@ -918,11 +988,11 @@ class DescriptorImpl implements ConversationService.Descriptor {
             return defaultValue;
         }
 
-        return args[pos];
+        return unescapeString(args[pos]);
     }
 
     @NonNull
-    static UUID extractUUID(@Nullable String[] args, int pos, @NonNull UUID defaultValue) {
+    protected static UUID extractUUID(@Nullable String[] args, int pos, @NonNull UUID defaultValue) {
         if (DEBUG) {
             Log.d(LOG_TAG, "extractUUID: args=" + Arrays.toString(args) + " pos=" + pos + " defaultValue=" + defaultValue);
         }

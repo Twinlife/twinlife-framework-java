@@ -128,7 +128,7 @@ class PushPollIQ extends BinaryPacketIQ {
             encoder.writeBoolean(pollDescriptor.isCopyAllowed());
             encoder.writeString(pollDescriptor.getQuestion());
 
-            encoder.writeInt(pollDescriptor.getChoices().size());
+            encoder.writeLength(pollDescriptor.getChoices().size(), ConversationService.PollDescriptor.MAX_CHOICE);
             for (ConversationService.PollDescriptor.Choice choice : pollDescriptor.getChoices()) {
                 encoder.writeInt(choice.position);
                 encoder.writeString(choice.label);
@@ -155,7 +155,7 @@ class PushPollIQ extends BinaryPacketIQ {
 
             List<ConversationService.PollDescriptor.Choice> choices = new ArrayList<>();
 
-            final int nbChoices = decoder.readInt();
+            final int nbChoices = decoder.readLength(ConversationService.PollDescriptor.MAX_CHOICE);
             for (int i = 0; i < nbChoices; i++) {
                 final int position = decoder.readInt();
                 final String label = decoder.readString();

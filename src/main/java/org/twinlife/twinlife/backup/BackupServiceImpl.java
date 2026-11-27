@@ -32,12 +32,15 @@ public class BackupServiceImpl extends BaseServiceImpl<BackupService.ServiceObse
     private static final String LOG_TAG = "BackupServiceImpl";
     private static final boolean DEBUG = false;
 
+    // Only one backup, restore or verify can run at a time: they are started with mOperationLock held.
+    @NonNull
+    private final Object mOperationLock = new Object();
     @Nullable
-    private BackupExecutor mCurrentBackup = null;
+    private volatile BackupExecutor mCurrentBackup = null;
     @Nullable
-    private RestoreExecutor mCurrentRestore = null;
+    private volatile RestoreExecutor mCurrentRestore = null;
     @Nullable
-    private VerifyExecutor mVerifyExecutor = null;
+    private volatile VerifyExecutor mVerifyExecutor = null;
 
     public BackupServiceImpl(@NonNull TwinlifeImpl twinlifeImpl, @NonNull Connection connection) {
         super(twinlifeImpl, connection);
@@ -46,13 +49,30 @@ public class BackupServiceImpl extends BaseServiceImpl<BackupService.ServiceObse
     }
 
     @Override
+    protected void onTwinlifeReady() {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "onTwinlifeReady");
+        }
+
+        super.onTwinlifeReady();
+
+        // Remove the database snapshot of a backup that was interrupted and the backup files
+        // of previous backups (they are kept until an application they were shared with has read them).
+        if (mCurrentBackup == null) {
+            BackupSnapshot.deleteFiles(mTwinlifeImpl);
+            BackupExecutor.deleteBackupFiles(mTwinlifeImpl);
+        }
+    }
+
+    @Override
     protected void onTwinlifeOnline() {
         if (DEBUG) {
             Log.d(LOG_TAG, "onTwinlifeOnline");
         }
 
-        if (mCurrentRestore != null) {
-            mCurrentRestore.onTwinlifeOnline();
+        final RestoreExecutor currentRestore = mCurrentRestore;
+        if (currentRestore != null) {
+            currentRestore.onTwinlifeOnline();
         }
     }
 
@@ -78,7 +98,7 @@ public class BackupServiceImpl extends BaseServiceImpl<BackupService.ServiceObse
             Log.d(LOG_TAG, "checkFileSignature: backupPath=" + backupPath);
         }
 
-        return new VerifyExecutor(this, backupPath).verifyHeader();
+        return VerifyExecutor.verifyHeader(backupPath);
     }
 
     @Override
@@ -93,15 +113,24 @@ public class BackupServiceImpl extends BaseServiceImpl<BackupService.ServiceObse
             return;
         }
 
-        try {
-            mCurrentBackup = new BackupExecutor(this, password, supportedSchemaIds);
-        } catch (IOException e) {
-            Log.e(LOG_TAG, "Could not instantiate BackupExecutor", e);
-            onBackupError(BackupService.ErrorCode.IO_ERROR, org.twinlife.twinlife.ErrorCode.FILE_NOT_FOUND);
+        final BackupExecutor backupExecutor;
+        synchronized (mOperationLock) {
+            if (isOperationInProgress()) {
+                Log.w(LOG_TAG, "A backup, restore or verify is in progress, ignoring backup request");
+                return;
+            }
 
-            return;
+            try {
+                backupExecutor = new BackupExecutor(this, password, supportedSchemaIds);
+            } catch (IOException e) {
+                Log.e(LOG_TAG, "Could not instantiate BackupExecutor", e);
+                onBackupError(BackupService.ErrorCode.IO_ERROR, org.twinlife.twinlife.ErrorCode.FILE_NOT_FOUND);
+
+                return;
+            }
+            mCurrentBackup = backupExecutor;
         }
-        mCurrentBackup.startBackup();
+        backupExecutor.startBackup();
     }
 
     @Override
@@ -116,8 +145,17 @@ public class BackupServiceImpl extends BaseServiceImpl<BackupService.ServiceObse
             return;
         }
 
-        mCurrentRestore = new RestoreExecutor(this, password, backupPath, supportedSchemaIds, inPlace, twinlifeContext);
-        mCurrentRestore.startRestore();
+        final RestoreExecutor restoreExecutor;
+        synchronized (mOperationLock) {
+            if (isOperationInProgress()) {
+                Log.w(LOG_TAG, "A backup, restore or verify is in progress, ignoring restore request");
+                return;
+            }
+
+            restoreExecutor = new RestoreExecutor(this, password, backupPath, supportedSchemaIds, inPlace, twinlifeContext);
+            mCurrentRestore = restoreExecutor;
+        }
+        restoreExecutor.startRestore();
     }
 
     @Override
@@ -126,14 +164,14 @@ public class BackupServiceImpl extends BaseServiceImpl<BackupService.ServiceObse
             Log.d(LOG_TAG, "commitRestore");
         }
 
-        if (mCurrentRestore == null) {
+        final RestoreExecutor currentRestore = mCurrentRestore;
+        if (currentRestore == null) {
             Log.e(LOG_TAG, "No current restore, can't commit");
             onRestoreError(BackupService.ErrorCode.INTERNAL_ERROR, org.twinlife.twinlife.ErrorCode.LIBRARY_ERROR);
             return;
         }
 
-        mCurrentRestore.commit();
-
+        currentRestore.commit();
     }
 
     @Override
@@ -142,13 +180,14 @@ public class BackupServiceImpl extends BaseServiceImpl<BackupService.ServiceObse
             Log.d(LOG_TAG, "cancelRestore");
         }
 
-        if (mCurrentRestore == null) {
+        final RestoreExecutor currentRestore = mCurrentRestore;
+        if (currentRestore == null) {
             Log.e(LOG_TAG, "No current restore, can't cancel");
             onRestoreError(BackupService.ErrorCode.INTERNAL_ERROR, org.twinlife.twinlife.ErrorCode.LIBRARY_ERROR);
             return;
         }
 
-        mCurrentRestore.requestCancel();
+        currentRestore.requestCancel();
     }
 
     public void verifyBackup(@NonNull byte[] password, @NonNull String backupPath, @NonNull List<UUID> supportedSchemaIds) {
@@ -156,9 +195,30 @@ public class BackupServiceImpl extends BaseServiceImpl<BackupService.ServiceObse
             Log.d(LOG_TAG, "verifyBackup: password=" + Arrays.toString(password) + " backupPath=" + backupPath + " supportedSchemaIds=" + supportedSchemaIds);
         }
 
-        mVerifyExecutor = new VerifyExecutor(this, password, backupPath, supportedSchemaIds);
+        final VerifyExecutor verifyExecutor;
+        synchronized (mOperationLock) {
+            if (isOperationInProgress()) {
+                Log.w(LOG_TAG, "A backup, restore or verify is in progress, ignoring verify request");
+                return;
+            }
 
-        mVerifyExecutor.startVerify();
+            verifyExecutor = new VerifyExecutor(this, password, backupPath, supportedSchemaIds);
+            mVerifyExecutor = verifyExecutor;
+        }
+
+        verifyExecutor.startVerify();
+    }
+
+    /**
+     * Check whether a backup, a restore or a verify is running.  Must be called with mOperationLock held.
+     */
+    private boolean isOperationInProgress() {
+
+        // A verify which failed is terminated but it is not cleared by onTerminateVerify().
+        final VerifyExecutor verifyExecutor = mVerifyExecutor;
+
+        return mCurrentBackup != null || isRestoreInProgress()
+                || (verifyExecutor != null && verifyExecutor.getRestoreState() != RestoreState.TERMINATED);
     }
 
 
@@ -168,7 +228,9 @@ public class BackupServiceImpl extends BaseServiceImpl<BackupService.ServiceObse
             Log.d(LOG_TAG, "isRestoreInProgress");
         }
 
-        return mCurrentRestore != null && mCurrentRestore.getRestoreState() != RestoreState.TERMINATED;
+        final RestoreExecutor currentRestore = mCurrentRestore;
+
+        return currentRestore != null && currentRestore.getRestoreState() != RestoreState.TERMINATED;
     }
 
     @Override
@@ -223,6 +285,9 @@ public class BackupServiceImpl extends BaseServiceImpl<BackupService.ServiceObse
         if (DEBUG) {
             Log.d(LOG_TAG, "onBackupError: backupErrorCode=" + backupErrorCode + " baseErrorCode=" + baseErrorCode);
         }
+
+        // A backup error is always final: the backup executor is terminated.
+        mCurrentBackup = null;
 
         for (BackupService.ServiceObserver serviceObserver : getServiceObservers()) {
             mTwinlifeExecutor.execute(() -> serviceObserver.onBackupError(backupErrorCode, baseErrorCode));

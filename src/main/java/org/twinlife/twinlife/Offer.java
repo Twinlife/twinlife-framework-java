@@ -16,24 +16,24 @@ public class Offer {
 
     public boolean audio;
     public boolean video;
-    public final boolean videoBell;
     public final boolean data;
     public boolean group;
     public final boolean transfer;
+    public final boolean transferTakeCall;    // Only meaningful when transfer is true: the sender wants to take over our active call.
     public Version version;
 
-    public Offer(boolean audio, boolean video, boolean videoBell, boolean data){
-        this(audio, video, videoBell, data, false);
+    public Offer(boolean audio, boolean video, boolean data) {
+        this(audio, video, data, false, false);
     }
 
-    public Offer(boolean audio, boolean video, boolean videoBell, boolean data, boolean transfer) {
+    public Offer(boolean audio, boolean video, boolean data, boolean transfer, boolean transferTakeCall) {
 
         this.audio = audio;
         this.video = video;
-        this.videoBell = videoBell;
         this.data = data;
         this.group = false;
         this.transfer = transfer;
+        this.transferTakeCall = transferTakeCall;
     }
 
     @NonNull
@@ -52,6 +52,9 @@ public class Offer {
         }
         if (transfer) {
             sb.append("transfer ");
+        }
+        if (transferTakeCall) {
+            sb.append("take-call ");
         }
         if (data) {
             sb.append("data ");

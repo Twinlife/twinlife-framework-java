@@ -14,6 +14,7 @@ import org.twinlife.twinlife.Decoder;
 import org.twinlife.twinlife.Encoder;
 import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.SerializerFactory;
+import org.twinlife.twinlife.Twincode;
 import org.twinlife.twinlife.TwincodeInfo;
 import org.twinlife.twinlife.util.BinaryPacketIQ;
 
@@ -73,12 +74,12 @@ public class OnGetAllTwincodesIQ extends BinaryPacketIQ {
 
             Map<UUID, List<TwincodeInfo>> twincodeIdsBySchema = new HashMap<>();
 
-            int nbSchemas = decoder.readInt();
+            int nbSchemas = decoder.readLength(32);
             for (int i = 0; i < nbSchemas; i++) {
                 List<TwincodeInfo> twincodeInfos = new ArrayList<>();
 
                 UUID schemaId = decoder.readUUID();
-                int nbTwincodeIds = decoder.readInt();
+                int nbTwincodeIds = decoder.readLength(Twincode.MAX_TWINCODES);
                 for (int j = 0; j < nbTwincodeIds; j++) {
                     UUID twincodeFactoryId = decoder.readUUID();
                     UUID twincodeOutboundId = decoder.readUUID();

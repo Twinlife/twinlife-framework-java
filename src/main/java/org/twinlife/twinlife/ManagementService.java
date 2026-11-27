@@ -1,10 +1,11 @@
 /*
- *  Copyright (c) 2013-2025 twinlife SA.
+ *  Copyright (c) 2013-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 package org.twinlife.twinlife;
@@ -45,6 +46,13 @@ public interface ManagementService extends BaseService<ManagementService.Service
 
     void setPushNotificationToken(@NonNull String pushNotificationVariant, @NonNull String pushNotificationToken);
 
+    /**
+     * Send an assertion to the server if the device had previously obtained a push token successfully.
+     * @param newPushProvider The push provider which failed to give us a token.
+     * @param reason The provider specific failure code reported with the assertion.
+     */
+    void handleNoPushNotificationToken(@Nullable String newPushProvider, int reason);
+
     void validateConfiguration(long requestId);
 
     void updateConfiguration(long requestId);
@@ -72,6 +80,7 @@ public interface ManagementService extends BaseService<ManagementService.Service
      *
      * @return the WebRTC configuration provided by the server.
      */
+    @NonNull
     Configuration getConfiguration();
 
     /**

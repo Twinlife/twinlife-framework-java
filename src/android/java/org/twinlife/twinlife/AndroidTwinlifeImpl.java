@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2012-2025 twinlife SA.
+ *  Copyright (c) 2012-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -67,6 +67,15 @@ public class AndroidTwinlifeImpl extends TwinlifeImpl implements Runnable {
 
     private static final int SERVER_SECURED_PORT = 443;
 
+    private static final String BACKUP_DATABASE_SUFFIX = ".bak";
+    private static final String[] MAIN_DATABASE_NAMES = {CIPHER_V4_DATABASE_NAME, CIPHER_V3_DATABASE_NAME, DATABASE_NAME};
+    private static final String[] DATABASE_JOURNAL_SUFFIXES = {"-journal", "-wal", "-shm"};
+
+    private static final class DowngradeException extends SQLiteException {
+        DowngradeException(String message) {
+            super(message);
+        }
+    }
     private static final class Cipher5Hook implements SQLiteDatabaseHook {
         /**
          * Called immediately before opening the database.
@@ -177,15 +186,13 @@ public class AndroidTwinlifeImpl extends TwinlifeImpl implements Runnable {
                 }
             }
             final File cacheDir = AndroidTwinlifeImpl.this.getCacheDir();
-            if (cacheDir != null) {
-                // If there is less than 100Mb, aggressively delete the cache directory
-                // which contains contact images and some temporary files.
-                long dbSpaceAvailable = Utils.getDiskSpace(new File(database.getPath()));
-                if (dbSpaceAvailable < 100 * 1024 * 1024) {
-                    Utils.deleteDirectory(cacheDir);
-                } else {
-                    Utils.cleanupTemporaryDirectory(cacheDir, 0);
-                }
+            // If there is less than 100Mb, aggressively delete the cache directory
+            // which contains contact images and some temporary files.
+            long dbSpaceAvailable = Utils.getDiskSpace(new File(database.getPath()));
+            if (dbSpaceAvailable < 100 * 1024 * 1024) {
+                Utils.deleteDirectory(cacheDir);
+            } else {
+                Utils.cleanupTemporaryDirectory(cacheDir, 0);
             }
 
             mDatabaseUpgraded = true;
@@ -213,6 +220,16 @@ public class AndroidTwinlifeImpl extends TwinlifeImpl implements Runnable {
                     database.beginTransaction();
                 }
             }
+        }
+
+        @Override
+        public void onDowngrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+            if (DEBUG) {
+                Log.d(LOG_TAG, "onDowngrade oldVersion=" + oldVersion + " newVersion=" + newVersion);
+            }
+
+            throw new DowngradeException("Can't downgrade database from version " +
+                    oldVersion + " to " + newVersion);
         }
 
         @Override
@@ -399,7 +416,7 @@ public class AndroidTwinlifeImpl extends TwinlifeImpl implements Runnable {
     }
 
     @Override
-    @Nullable
+    @NonNull
     public File getCacheDir() {
         if (DEBUG) {
             Log.d(LOG_TAG, "getCacheDir");
@@ -725,22 +742,16 @@ public class AndroidTwinlifeImpl extends TwinlifeImpl implements Runnable {
         String restoreDbName = getDatabaseName(true, getDatabaseVersion(true));
         mContext.deleteDatabase(restoreDbName);
 
+        // Snapshot while the database is still open: a failure leaves the main database untouched.
+        // The snapshot is always a SQLCipher V4 database, whatever the version of the main database.
+        if (inPlaceRestore && !snapshotDatabase(mContext.getDatabasePath(restoreDbName).getPath())) {
+            Log.e(LOG_TAG, "Could not snapshot database to " + restoreDbName);
+            return ErrorCode.NO_STORAGE_SPACE;
+        }
+
         getDatabaseService().syncDatabase();
 
         closeDatabase();
-
-        if (inPlaceRestore) {
-            String currentDbName = getDatabaseName(false, getDatabaseVersion(false));
-            File currentDb = mContext.getDatabasePath(currentDbName);
-            File restoreDb = mContext.getDatabasePath(restoreDbName);
-            if (currentDb.exists()) {
-                ErrorCode errorCode = Utils.copyFile(currentDb, restoreDb);
-                if (errorCode != ErrorCode.SUCCESS) {
-                    Log.e(LOG_TAG, "Could not copy database: " + currentDb + " to " + restoreDb);
-                    return errorCode;
-                }
-            }
-        }
 
         setRestoreMode(true);
 
@@ -806,6 +817,9 @@ public class AndroidTwinlifeImpl extends TwinlifeImpl implements Runnable {
                 mTwinlifeSQLiteOpenHelper = new TwinlifeSQLiteOpenHelper(mContext, name, null, DATABASE_VERSION, hook, new TwinlifeDatabaseErrorHandler());
                 mTwinlifeSQLiteOpenHelper.getWritableDatabase(key);
 
+            } catch (DowngradeException downgradeException) {
+                throw new DatabaseException(downgradeException, ErrorCode.DATABASE_DOWNGRADE_ERROR);
+
             } catch (SQLiteException fullException) {
                 AndroidDatabase.raiseException(fullException);
 
@@ -813,7 +827,7 @@ public class AndroidTwinlifeImpl extends TwinlifeImpl implements Runnable {
                 if (exception.getCause() instanceof DatabaseException) {
                     throw (DatabaseException) exception.getCause();
                 } else {
-                    throw new DatabaseException(exception);
+                    throw new DatabaseException(exception, ErrorCode.LIBRARY_ERROR);
                 }
 
             } catch (Exception exception) {
@@ -838,6 +852,35 @@ public class AndroidTwinlifeImpl extends TwinlifeImpl implements Runnable {
         return success;
     }
 
+    @Override
+    @Nullable
+    public Database openDatabaseSnapshot(@NonNull String snapshotPath) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "openDatabaseSnapshot: snapshotPath=" + snapshotPath);
+        }
+
+        // The snapshot is always a SQLCipher V4 database which uses the key of the main database.
+        final String key = getDatabaseKey(4);
+        if (key == null) {
+            return null;
+        }
+
+        // Open in read-only mode (and don't update the locale) so that nothing is written
+        // and no journal file is created for the snapshot.
+        try {
+            final SQLiteDatabase database = SQLiteDatabase.openDatabase(snapshotPath, key.toCharArray(), null,
+                    SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS, getDatabaseHook(4), null);
+
+            return new AndroidDatabase(database);
+
+        } catch (Exception exception) {
+            if (Logger.ERROR) {
+                Logger.exception(LOG_TAG, exception, "openDatabaseSnapshot", exception.getMessage());
+            }
+            return null;
+        }
+    }
+
     public boolean commitRestoredDatabase() {
         if (DEBUG) {
             Log.d(LOG_TAG, "commitRestoredDatabase");
@@ -850,33 +893,33 @@ public class AndroidTwinlifeImpl extends TwinlifeImpl implements Runnable {
 
         closeDatabase();
 
-        mRestoreMode = false;
-
-        for (String existingDbName : new String[]{CIPHER_V4_DATABASE_NAME, CIPHER_V3_DATABASE_NAME, DATABASE_NAME}) {
-            mContext.deleteDatabase(existingDbName);
+        // Keep the restore mode until the restored database is opened: when the commit fails,
+        // deleteRestoredDatabase() must still re-open the main database.
+        if (!backupDatabase()) {
+            return false;
         }
 
-        String restoredDbName = getDatabaseName(true, 4);
-        String newDbName = getDatabaseName(false, 4);
-
-        File restoredDb = mContext.getDatabasePath(restoredDbName);
-        File newDb = mContext.getDatabasePath(newDbName);
-
-        if (!restoredDb.renameTo(newDb)) {
-            Log.e(LOG_TAG, "Could not move database " + restoredDb + " to " + newDb);
+        if (!renameDatabase(getDatabaseName(true, 4), getDatabaseName(false, 4))) {
+            restoreDatabaseBackup();
             return false;
         }
 
         // Make sure openDatabase() doesn't delete the restored DB.
         mTwinlifeSecuredConfiguration.createdKey = false;
+        mRestoreMode = false;
 
         try {
             openDatabase();
-            return true;
         } catch (DatabaseException e) {
-            mTwinlifeContext.fireFatalError(ErrorCode.DATABASE_ERROR);
+            Log.e(LOG_TAG, "Could not open the restored database", e);
+            closeDatabase();
+            mRestoreMode = true;
+            restoreDatabaseBackup();
             return false;
         }
+
+        deleteDatabaseBackup();
+        return true;
     }
 
     public boolean deleteRestoredDatabase() {
@@ -907,6 +950,123 @@ public class AndroidTwinlifeImpl extends TwinlifeImpl implements Runnable {
         return true;
     }
 
+    /**
+     * Move the main database (whatever its cipher version) and its journal files to a backup copy.
+     * The database must be closed. When the move fails, the files already moved are put back.
+     *
+     * @return true if the main database was moved or there was no main database.
+     */
+    private boolean backupDatabase() {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "backupDatabase");
+        }
+
+        // Drop a backup left by a previous restore so that restoreDatabaseBackup() cannot bring it back.
+        deleteDatabaseBackup();
+
+        for (String name : MAIN_DATABASE_NAMES) {
+            File database = mContext.getDatabasePath(name);
+            if (!database.exists()) {
+                continue;
+            }
+
+            if (!renameDatabase(name, name + BACKUP_DATABASE_SUFFIX)) {
+                restoreDatabaseBackup();
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Put back the main database saved by backupDatabase(), replacing the current main database.
+     * The database must be closed.
+     *
+     * @return true if the backup was restored, false if there is no backup or a file could not be moved.
+     */
+    private boolean restoreDatabaseBackup() {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "restoreDatabaseBackup");
+        }
+
+        boolean hasBackup = false;
+        for (String name : MAIN_DATABASE_NAMES) {
+            hasBackup |= mContext.getDatabasePath(name + BACKUP_DATABASE_SUFFIX).exists();
+        }
+        if (!hasBackup) {
+            Log.w(LOG_TAG, "No database backup to restore");
+            return false;
+        }
+
+        boolean success = true;
+        for (String name : MAIN_DATABASE_NAMES) {
+            File backup = mContext.getDatabasePath(name + BACKUP_DATABASE_SUFFIX);
+
+            // A database without backup must also be removed: a restored V4 database
+            // would take precedence over the V3 or unencrypted database we put back.
+            if (!backup.exists()) {
+                mContext.deleteDatabase(name);
+
+            } else if (!renameDatabase(name + BACKUP_DATABASE_SUFFIX, name)) {
+                success = false;
+            }
+        }
+
+        return success;
+    }
+
+    private void deleteDatabaseBackup() {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "deleteDatabaseBackup");
+        }
+
+        for (String name : MAIN_DATABASE_NAMES) {
+            mContext.deleteDatabase(name + BACKUP_DATABASE_SUFFIX);
+        }
+    }
+
+    /**
+     * Rename a closed database with its journal files, replacing the target database.
+     * The journal files of the target are removed first: SQLite would replay them on the renamed database.
+     *
+     * @param source the name of the database to rename.
+     * @param target the new name of the database.
+     * @return true if the database and its journal files were renamed.
+     */
+    private boolean renameDatabase(@NonNull String source, @NonNull String target) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "renameDatabase: source=" + source + " target=" + target);
+        }
+
+        final File from = mContext.getDatabasePath(source);
+        final File to = mContext.getDatabasePath(target);
+
+        for (String suffix : DATABASE_JOURNAL_SUFFIXES) {
+            File stale = new File(to.getPath() + suffix);
+            if (stale.exists() && !stale.delete()) {
+                Log.e(LOG_TAG, "Could not delete " + stale);
+                return false;
+            }
+        }
+
+        if (!from.renameTo(to)) {
+            Log.e(LOG_TAG, "Could not rename database " + from + " to " + to);
+            return false;
+        }
+
+        boolean success = true;
+        for (String suffix : DATABASE_JOURNAL_SUFFIXES) {
+            File journal = new File(from.getPath() + suffix);
+            if (journal.exists() && !journal.renameTo(new File(to.getPath() + suffix))) {
+                Log.e(LOG_TAG, "Could not rename " + journal);
+                success = false;
+            }
+        }
+
+        return success;
+    }
+
     @Override
     public void deleteDatabaseForMigration() {
         if (DEBUG) {
@@ -914,9 +1074,10 @@ public class AndroidTwinlifeImpl extends TwinlifeImpl implements Runnable {
         }
 
         closeDatabase();
-        mContext.deleteDatabase(CIPHER_V4_DATABASE_NAME);
-        mContext.deleteDatabase(CIPHER_V3_DATABASE_NAME);
-        mContext.deleteDatabase(DATABASE_NAME);
+
+        for (String dbName: MAIN_DATABASE_NAMES) {
+            mContext.deleteDatabase(dbName);
+        }
     }
 
     private int getDatabaseVersion(boolean restoreMode) {

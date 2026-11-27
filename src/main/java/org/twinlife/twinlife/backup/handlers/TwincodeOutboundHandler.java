@@ -20,6 +20,7 @@ import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.Twincode;
 import org.twinlife.twinlife.TwincodeOutbound;
 import org.twinlife.twinlife.backup.BackupHandler;
+import org.twinlife.twinlife.backup.BackupSnapshot;
 import org.twinlife.twinlife.backup.VerifyResult;
 import org.twinlife.twinlife.crypto.CryptoServiceImpl;
 import org.twinlife.twinlife.crypto.RawKeyInfo;
@@ -60,11 +61,11 @@ public class TwincodeOutboundHandler extends BackupHandler<TwincodeOutbound> {
     }
 
     @Override
-    public void backup(@NonNull BinaryEncoder encoder) throws SerializerException {
+    public void backup(@NonNull BinaryEncoder encoder, @NonNull BackupSnapshot snapshot) throws SerializerException {
         if (DEBUG) {
             Log.d(LOG_TAG, "backup: encoder=" + encoder);
         }
-        List<TwincodeOutbound> localTwincodes = mTwincodeOutboundService.getLocalTwincodes();
+        List<TwincodeOutbound> localTwincodes = snapshot.getTwincodeOutbounds();
 
         for (TwincodeOutbound twincodeOutbound : localTwincodes) {
             TwincodeOutboundImpl twincodeOutboundImpl = (TwincodeOutboundImpl) twincodeOutbound;
@@ -81,7 +82,7 @@ public class TwincodeOutboundHandler extends BackupHandler<TwincodeOutbound> {
                 if (twincodeOutboundImpl.getAvatarId() instanceof ExportedImageId) {
                     avatarAttribute.add(new BaseService.AttributeNameImageIdValue(Twincode.AVATAR_ID, (ExportedImageId) twincodeOutboundImpl.getAvatarId()));
                 } else {
-                    ImageInfo imageInfo = mTwincodeOutboundService.getTwinlifeImpl().getImageServiceImpl().getImageInfo(twincodeOutboundImpl.getAvatarId());
+                    ImageInfo imageInfo = snapshot.getImageInfo(twincodeOutboundImpl.getAvatarId());
                     if (imageInfo != null) {
                         avatarAttribute.add(new BaseService.AttributeNameUUIDValue(Twincode.AVATAR_ID, imageInfo.imageId));
                     }
@@ -95,7 +96,7 @@ public class TwincodeOutboundHandler extends BackupHandler<TwincodeOutbound> {
                 Log.d(LOG_TAG, "Backup Twincode: "+twincodeOutbound);
             }
 
-            RawKeyInfo keyInfo = mCryptoService.getRawKeyInfo(twincodeOutbound);
+            RawKeyInfo keyInfo = snapshot.getRawKeyInfo(twincodeOutbound);
 
             if (keyInfo == null) {
                 if (DEBUG) {

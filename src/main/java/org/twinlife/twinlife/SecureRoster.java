@@ -24,6 +24,9 @@ import java.util.List;
  */
 public class SecureRoster {
 
+    // Hard limit to protect the implementation (real limit is far below that number).
+    public static final int MAX_MEMBER_COUNT = 4096;
+
     @NonNull
     private final RosterId mRosterId;
     private final int mMaxMemberCount;

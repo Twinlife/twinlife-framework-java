@@ -30,7 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-public class NotificationServiceImpl extends BaseServiceImpl<NotificationService.ServiceObserver> implements NotificationService {
+public class NotificationServiceImpl extends BaseServiceImpl<NotificationService.ServiceObserver> implements NotificationService, NotificationServiceProvider.Observer {
 
     private static final String LOG_TAG = "NotificationServiceImpl";
     private static final boolean DEBUG = false;
@@ -172,7 +172,8 @@ public class NotificationServiceImpl extends BaseServiceImpl<NotificationService
         mServiceProvider.deleteNotifications(subject);
     }
 
-    void notifyCanceled(@NonNull List<Long> notificationIds) {
+    @Override
+    public void notifyCanceled(@NonNull List<Long> notificationIds) {
         if (DEBUG) {
             Log.d(LOG_TAG, "notifyCanceled: notificationIds=" + notificationIds);
         }

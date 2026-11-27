@@ -17,6 +17,7 @@ import org.twinlife.twinlife.ConfigurationService;
 import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.account.AccountServiceImpl;
 import org.twinlife.twinlife.backup.BackupHandler;
+import org.twinlife.twinlife.backup.BackupSnapshot;
 import org.twinlife.twinlife.backup.VerifyResult;
 import org.twinlife.twinlife.util.BinaryDecoder;
 import org.twinlife.twinlife.util.BinaryEncoder;
@@ -64,7 +65,7 @@ public class AccountSecuredConfigurationHandler extends BackupHandler<Configurat
     }
 
     @Override
-    public void backup(@NonNull BinaryEncoder encoder) throws SerializerException {
+    public void backup(@NonNull BinaryEncoder encoder, @NonNull BackupSnapshot snapshot) throws SerializerException {
         if (DEBUG) {
             Log.d(LOG_TAG, "backup: encoder=" + encoder);
         }

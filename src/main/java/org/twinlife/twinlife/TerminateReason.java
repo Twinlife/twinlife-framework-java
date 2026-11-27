@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2015-2025 twinlife SA.
+ *  Copyright (c) 2015-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -205,6 +205,9 @@ public enum TerminateReason {
                 // If we are suspending, the service will return the unavailable status
                 // and must map it to DISCONNECTED to inform the peer that we are not connected.
                 return DISCONNECTED;
+
+            case ITEM_NOT_FOUND:
+                return GONE;
 
             default:
                 return UNKNOWN;

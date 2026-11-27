@@ -13,7 +13,7 @@ import androidx.annotation.NonNull;
 import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.util.BinaryPacketIQ;
 
-interface PeerConnectionBinaryPacketListener {
+public interface PeerConnectionBinaryPacketListener {
 
     /**
      * Process the IQ packet received on the P2P connection.  The operation is called from

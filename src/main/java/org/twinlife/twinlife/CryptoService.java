@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2024 twinlife SA.
+ *  Copyright (c) 2024-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -164,6 +164,32 @@ public interface CryptoService extends BaseService<BaseService.ServiceObserver> 
      */
     @Nullable
     byte[] signContentRaw(@NonNull TwincodeOutbound twincodeOutbound, @NonNull byte[] content);
+
+    /**
+     * Sign the content with the twincode private signing key by using the pure Ed25519 primitive.
+     * Unlike signContent() and signContentRaw(), the content is signed as is: there is no
+     * version, no key identifier prefix and no pre-hash.  The signature can be verified by
+     * standard Ed25519 verifiers and is intended for standard formats such as JWS (RFC 8037).
+     *
+     * @param twincodeOutbound the twincode used to sign.
+     * @param content the content to sign.
+     * @return the raw 64-bytes Ed25519 signature or null if there is a problem.
+     */
+    @Nullable
+    byte[] signRaw(@NonNull TwincodeOutbound twincodeOutbound, @NonNull byte[] content);
+
+    /**
+     * Verify a pure Ed25519 signature of the content with the given public key.
+     * This is the counterpart of signRaw(): the content is verified as is, without the
+     * version and key identifier prefix used by verifyContent().
+     *
+     * @param publicKey the Ed25519 public key that was used to sign.
+     * @param content the content that was signed.
+     * @param signature the raw 64-bytes Ed25519 signature to verify.
+     * @return SUCCESS if the signature is valid or an error code.
+     */
+    @NonNull
+    ErrorCode verifyRaw(@NonNull PublicKeyData publicKey, @NonNull byte[] content, @NonNull byte[] signature);
 
     /**
      * Verify the signature of the given content with the twincode public key.

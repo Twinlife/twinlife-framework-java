@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2023-2024 twinlife SA.
+ *  Copyright (c) 2023-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -16,6 +16,7 @@ import org.twinlife.twinlife.ConversationService.DescriptorAnnotation;
 import org.twinlife.twinlife.ConversationService.DescriptorId;
 import org.twinlife.twinlife.Decoder;
 import org.twinlife.twinlife.Encoder;
+import org.twinlife.twinlife.SecureRoster;
 import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.SerializerFactory;
 import org.twinlife.twinlife.util.BinaryPacketIQ;
@@ -151,11 +152,11 @@ class UpdateAnnotationIQ extends BinaryPacketIQ {
                     encoder.writeEnum(3);
                     break;
             }
-            encoder.writeInt(updateAnnotationIQ.annotations.size());
+            encoder.writeLength(updateAnnotationIQ.annotations.size(), SecureRoster.MAX_MEMBER_COUNT);
             for (final Map.Entry<UUID, List<DescriptorAnnotation>> annotationEntry : updateAnnotationIQ.annotations.entrySet()) {
                 final List<DescriptorAnnotation> annotations = annotationEntry.getValue();
                 encoder.writeUUID(annotationEntry.getKey());
-                encoder.writeInt(annotations.size());
+                encoder.writeLength(annotations.size(), SecureRoster.MAX_MEMBER_COUNT);
                 for (final DescriptorAnnotation annotation : annotations) {
                     switch (annotation.getType()) {
                         case FORWARD:
@@ -214,13 +215,14 @@ class UpdateAnnotationIQ extends BinaryPacketIQ {
                     throw new SerializerException();
             }
 
+            // The maximum number of annotations is given by the maximum number of members.
             final Map<UUID, List<DescriptorAnnotation>> annotations = new HashMap<>();
-            int count = decoder.readInt();
+            int count = decoder.readLength(SecureRoster.MAX_MEMBER_COUNT);
             while (count > 0) {
                 count--;
                 final UUID twincodeId = decoder.readUUID();
                 final List<DescriptorAnnotation> list = new ArrayList<>();
-                int annotationCount = decoder.readInt();
+                int annotationCount = decoder.readLength(SecureRoster.MAX_MEMBER_COUNT);
 
                 annotations.put(twincodeId, list);
                 while (annotationCount > 0) {

@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2021-2024 twinlife SA.
+ *  Copyright (c) 2021-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -67,7 +67,11 @@ class UpdateConfigurationIQ extends BinaryPacketIQ {
 
             BinaryPacketIQ serviceRequestIQ = (BinaryPacketIQ) super.deserialize(serializerFactory, decoder);
 
-            UUID environmentId = decoder.readUUID();
+            // The environment id is written as optional by the schema but it is mandatory.
+            UUID environmentId = decoder.readOptionalUUID();
+            if (environmentId == null) {
+                throw new SerializerException();
+            }
 
             return new UpdateConfigurationIQ(this, serviceRequestIQ.getRequestId(), environmentId);
         }

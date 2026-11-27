@@ -37,7 +37,7 @@ public abstract class BackupHandler<T> {
 
     protected abstract void initDeserializers();
 
-    public abstract void backup(@NonNull BinaryEncoder encoder) throws SerializerException;
+    public abstract void backup(@NonNull BinaryEncoder encoder, @NonNull BackupSnapshot snapshot) throws SerializerException;
 
     @Nullable
     public T restore(@NonNull BinaryDecoder decoder, boolean inPlace) throws SerializerException {

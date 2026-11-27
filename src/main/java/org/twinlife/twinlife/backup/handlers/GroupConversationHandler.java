@@ -17,6 +17,7 @@ import org.twinlife.twinlife.ConversationService;
 import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.TwincodeOutbound;
 import org.twinlife.twinlife.backup.BackupHandler;
+import org.twinlife.twinlife.backup.BackupSnapshot;
 import org.twinlife.twinlife.backup.VerifyResult;
 import org.twinlife.twinlife.conversation.ConversationServiceImpl;
 import org.twinlife.twinlife.conversation.GroupConversationImpl;
@@ -48,7 +49,7 @@ public class GroupConversationHandler extends BackupHandler<ConversationService.
     }
 
     @Override
-    public void backup(@NonNull BinaryEncoder encoder) throws SerializerException {
+    public void backup(@NonNull BinaryEncoder encoder, @NonNull BackupSnapshot snapshot) throws SerializerException {
         if (DEBUG) {
             Log.d(LOG_TAG, "backup: encoder=" + encoder);
         }

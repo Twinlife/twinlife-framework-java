@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2023-2025 twinlife SA.
+ *  Copyright (c) 2023-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -85,10 +85,10 @@ public class QueryBuilder {
             inWhere();
             mQuery.append(field).append(" LIKE ?");
 
-            // If the text to search contains a '%' we have to escape it (using '%' as escape failed for me).
+            // If the text to search contains a '%' or '_' we have to escape it (using '%' as escape failed for me).
             // Use the '^' as the escape character but if it occurs, we must also escape it.
-            if (name.indexOf('%') >= 0) {
-                name = name.replaceAll("\\^", "^^").replaceAll("%", "^%");
+            if (name.indexOf('%') >= 0 || name.indexOf('_') >= 0) {
+                name = name.replace("^", "^^").replace("%", "^%").replace("_", "^_");
                 mQuery.append(" ESCAPE '^'");
             }
 

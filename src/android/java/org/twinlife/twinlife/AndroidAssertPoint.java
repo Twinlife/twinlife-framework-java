@@ -1,9 +1,10 @@
 /*
- *  Copyright (c) 2025 twinlife SA.
+ *  Copyright (c) 2025-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 package org.twinlife.twinlife;
@@ -27,7 +28,8 @@ public enum AndroidAssertPoint implements AssertPoint {
     KEYCHAIN_GCM_BROKEN,
     KEYCHAIN_DECRYPT_LEGACY,
     KEYCHAIN_MIGRATION,
-    KEYCHAIN_MIGRATION_LEGACY;
+    KEYCHAIN_MIGRATION_LEGACY,
+    PUSH_TOKEN;
 
     public int getIdentifier() {
 

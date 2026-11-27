@@ -1,10 +1,11 @@
 /*
- *  Copyright (c) 2014-2021 twinlife SA.
+ *  Copyright (c) 2014-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 package org.twinlife.twinlife.twincode.inbound;
@@ -22,6 +23,7 @@ import org.twinlife.twinlife.DatabaseCursor;
 import org.twinlife.twinlife.DatabaseException;
 import org.twinlife.twinlife.DatabaseIdentifier;
 import org.twinlife.twinlife.DatabaseObject;
+import org.twinlife.twinlife.DatabaseService;
 import org.twinlife.twinlife.DatabaseTable;
 import org.twinlife.twinlife.TwincodeInbound;
 import org.twinlife.twinlife.TwincodeInfo;
@@ -41,7 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-class TwincodeInboundServiceProvider extends DatabaseServiceProvider implements TwincodeObjectFactory<TwincodeInbound> {
+public class TwincodeInboundServiceProvider extends DatabaseServiceProvider implements TwincodeObjectFactory<TwincodeInbound> {
     private static final String LOG_TAG = "TwincodeInboundServi...";
     private static final boolean DEBUG = false;
 
@@ -70,11 +72,11 @@ class TwincodeInboundServiceProvider extends DatabaseServiceProvider implements 
      * "CREATE TABLE IF NOT EXISTS twincodeInboundTwincodeInbound (uuid TEXT PRIMARY KEY, content BLOB);";
      */
 
-    TwincodeInboundServiceProvider(@NonNull TwincodeInboundServiceImpl service,
-                                   @NonNull DatabaseServiceImpl database) {
-        super(service, database, TWINCODE_INBOUND_CREATE_TABLE, DatabaseTable.TABLE_TWINCODE_INBOUND);
+    public TwincodeInboundServiceProvider(@NonNull DatabaseService.Observer observer,
+                                          @NonNull DatabaseServiceImpl database) {
+        super(observer, database, TWINCODE_INBOUND_CREATE_TABLE, DatabaseTable.TABLE_TWINCODE_INBOUND);
         if (DEBUG) {
-            Log.d(LOG_TAG, "TwincodeInboundServiceProvider: service=" + service);
+            Log.d(LOG_TAG, "TwincodeInboundServiceProvider: observer=" + observer);
         }
 
         database.setTwincodeInboundFactory(this);
@@ -220,7 +222,7 @@ class TwincodeInboundServiceProvider extends DatabaseServiceProvider implements 
         try {
             return mDatabase.loadAllTwincodeInbounds();
         } catch (DatabaseException e) {
-            mService.onDatabaseException(e);
+            mObserver.onDatabaseException(e);
             return Collections.emptyList();
         }
     }
@@ -241,7 +243,7 @@ class TwincodeInboundServiceProvider extends DatabaseServiceProvider implements 
             }
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -256,7 +258,7 @@ class TwincodeInboundServiceProvider extends DatabaseServiceProvider implements 
             return mDatabase.loadTwincodeInbound(twincodeInboundId);
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -296,7 +298,7 @@ class TwincodeInboundServiceProvider extends DatabaseServiceProvider implements 
                                     toUpdate = new ArrayList<>();
                                 }
                                 toUpdate.add(twincodeInbound);
-                                mService.getTwinlifeImpl().assertion(TwincodesAssertPoint.RECOVER_FACTORY_ID, AssertPoint.create(twincodeInbound));
+                                mObserver.assertion(TwincodesAssertPoint.RECOVER_FACTORY_ID, AssertPoint.create(twincodeInbound));
                             }
                         }
                     }
@@ -323,20 +325,20 @@ class TwincodeInboundServiceProvider extends DatabaseServiceProvider implements 
                 TwincodeOutbound twincodeOutbound = mDatabase.loadTwincodeOutbound(twincodeInfo.twincodeOutboundId);
                 if (twincodeOutbound != null) {
                     TwincodeInbound twincodeInbound = transaction.storeTwincodeInbound(twincodeInfo.twincodeInboundId, twincodeOutbound, twincodeInfo.twincodeFactoryId, null, 0, now);
-                    mService.getTwinlifeImpl().assertion(TwincodesAssertPoint.RECOVER_TWINCODE_IN, AssertPoint.create(twincodeInbound));
+                    mObserver.assertion(TwincodesAssertPoint.RECOVER_TWINCODE_IN, AssertPoint.create(twincodeInbound));
                 } else {
                     if (result == null) {
                         result = new ArrayList<>();
                     }
                     result.add(twincodeInfo);
-                    mService.getTwinlifeImpl().assertion(TwincodesAssertPoint.RECOVER_TWINCODE_IN, AssertPoint.create(twincodeInfo));
+                    mObserver.assertion(TwincodesAssertPoint.RECOVER_TWINCODE_IN, AssertPoint.create(twincodeInfo));
                 }
             }
             transaction.commit();
             return result;
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -366,7 +368,7 @@ class TwincodeInboundServiceProvider extends DatabaseServiceProvider implements 
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
         }
     }
 
@@ -405,7 +407,7 @@ class TwincodeInboundServiceProvider extends DatabaseServiceProvider implements 
                 }
             }
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -432,7 +434,7 @@ class TwincodeInboundServiceProvider extends DatabaseServiceProvider implements 
             return twincodeInbound;
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
             return null;
         }
     }

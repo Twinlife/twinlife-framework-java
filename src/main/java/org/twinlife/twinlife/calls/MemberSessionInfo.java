@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2022 twinlife SA.
+ *  Copyright (c) 2022-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -12,6 +12,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import org.twinlife.twinlife.Decoder;
 import org.twinlife.twinlife.Encoder;
+import org.twinlife.twinlife.PeerCallService;
 import org.twinlife.twinlife.SerializerException;
 
 import java.util.UUID;
@@ -37,7 +38,7 @@ class MemberSessionInfo {
         if (members == null) {
             encoder.writeInt(0);
         } else {
-            encoder.writeInt(members.length);
+            encoder.writeLength(members.length, PeerCallService.MAX_MEMBER_COUNT);
             for (final MemberSessionInfo sessionInfo : members) {
                 if (sessionInfo == null) {
                     throw new SerializerException();
@@ -51,7 +52,7 @@ class MemberSessionInfo {
     @Nullable
     static MemberSessionInfo[] deserialize(@NonNull Decoder decoder) throws SerializerException {
 
-        final int count = decoder.readInt();
+        final int count = decoder.readLength(PeerCallService.MAX_MEMBER_COUNT);
         if (count == 0) {
             return null;
         }

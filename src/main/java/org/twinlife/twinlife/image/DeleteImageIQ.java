@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2020-2024 twinlife SA.
+ *  Copyright (c) 2020-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -92,6 +92,15 @@ class DeleteImageIQ extends BinaryPacketIQ {
     //
     // Override Object methods
     //
+
+    @Override
+    protected void appendTo(@NonNull StringBuilder stringBuilder) {
+        if (BuildConfig.ENABLE_DUMP) {
+            super.appendTo(stringBuilder);
+            stringBuilder.append(" imageId=");
+            stringBuilder.append(imageId);
+        }
+    }
 
     @NonNull
     public String toString() {

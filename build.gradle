@@ -3,15 +3,15 @@ plugins {
 }
 
 android {
-    compileSdkVersion libs.versions.compile.sdk.version.get()
+    compileSdk libs.versions.compile.sdk.version.get() as int
     namespace = 'org.twinlife.twinlife'
     buildFeatures {
         buildConfig = true
     }
     defaultConfig {
-        minSdkVersion libs.versions.min.sdk.version.get() as int
-        targetSdkVersion libs.versions.target.sdk.version.get() as int
-        buildConfigField "String", "VERSION", '"2.17.1"'
+        minSdk libs.versions.min.sdk.version.get() as int
+
+        buildConfigField "String", "VERSION", '"2.18.4"'
 
         // Enable reporting power management information
         buildConfigField "boolean", "ENABLE_POWER_MANAGEMENT_REPORT", "true"
@@ -78,11 +78,15 @@ android {
             // Disable the EventMonitor to keep the application quiet.
             buildConfigField "boolean", "ENABLE_EVENT_MONITOR", "false"
 
-            // Enable the application signature verification by getFingerprint().
+            // Enable the application signature verification by getFingerprint(),
+            // and twinme+ signature verification during a local migration
             buildConfigField "boolean", "ENABLE_SIGNATURE_CHECK", "true"
 
             // Disable the generation of INFO logs.
             buildConfigField "boolean", "ENABLE_INFO_LOG", "false"
+
+            // Disable the periodic WebRTC media statistics log of audio/video calls.
+            buildConfigField "boolean", "ENABLE_MEDIA_STATS_LOG", "false"
 
             // Disable the generation of CHECKS and internal development assertions.
             buildConfigField "boolean", "ENABLE_CHECKS", "false"
@@ -97,11 +101,16 @@ android {
             // Enable the EventMonitor to help troubleshooting issues.
             buildConfigField "boolean", "ENABLE_EVENT_MONITOR", "true"
 
-            // Disable the application signature verification by getFingerprint().
+            // Disable the application signature verification by getFingerprint(),
+            // and twinme+ signature verification during a local migration
             buildConfigField "boolean", "ENABLE_SIGNATURE_CHECK", "false"
 
             // Enable the generation of INFO logs.
             buildConfigField "boolean", "ENABLE_INFO_LOG", "true"
+
+            // Log WebRTC media statistics every 5s during audio/video calls (MEDIA_STATS lines),
+            // used by maestro/run_call_test.sh to check that audio and video actually flow.
+            buildConfigField "boolean", "ENABLE_MEDIA_STATS_LOG", "true"
 
             // Enable the generation of CHECKS for internal development assertions:
             // this will raise fatal exceptions and voluntary crashes that WE MUST FIX.

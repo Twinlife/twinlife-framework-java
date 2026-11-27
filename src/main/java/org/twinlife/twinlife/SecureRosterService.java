@@ -17,16 +17,16 @@ import java.util.UUID;
  * Secure Roster service is used for groups and community spaces to represent members.
  *
  * - the secure roster is protected by a list of public keys which are used to sign other public keys or members,
- * - a secure roster key is protected by signing '{rosterId, keyId, publicKeyId}',
+ * - a secure roster key is protected by signing '{rosterId, rosterSchemaId, keyId, publicKeyId}',
  * - the first secure roster key is signed by itself and the keyId is specified at the creation,
- * - each member are protected by signing '{rosterId, memberTwincodeId, memberPermission, publicKey}'
+ * - each member are protected by signing '{rosterId, rosterSchemaId, memberTwincodeId, memberPermission, publicKey}'
  * - a member is valid only when a valid secure roster key exists and verifies the member's signature.
  *   The device must enforce this rule (to make sure the server does not add spying members).
  *   The server also verifies this rule before insertion.
  */
 public interface SecureRosterService extends BaseService<BaseService.ServiceObserver> {
 
-    String VERSION = "1.0.0";
+    String VERSION = "1.0.1";
 
     int ALLOW_EMPTY_KEY = 0x01;
 
@@ -63,22 +63,35 @@ public interface SecureRosterService extends BaseService<BaseService.ServiceObse
      * This operation is accepted if:
      * - the device has created the secure roster,
      * - the device is member of the secure roster.
+     * When we list only the secure roster members after a given creation timestamp, the public
+     * keys used to sign these members are always returned so that we can verify their signatures.
+     * It means we can return more members than the expected creation timestamp filter.
      *
      * @param rosterId the secure roster ID and roster schema ID.
+     * @param signingTwincode the root twincode representing the root signing key.
      * @param afterCreationTime list only secure roster members created after the given timestamp.
      * @param complete the completion handler executed when the operation completes.
      */
-    void listRoster(@NonNull RosterId rosterId, long afterCreationTime, @NonNull Consumer<SecureRoster> complete);
+    void listRoster(@NonNull RosterId rosterId, @NonNull TwincodeOutbound signingTwincode, long afterCreationTime, @NonNull Consumer<SecureRoster> complete);
 
     final class MemberIdentity {
+        @NonNull
         public final UUID memberTwincodeId;
+        @NonNull
         public final Permission memberPermission;
+        @NonNull
         public final CryptoService.PublicKeyData memberPublicKey;
 
         public MemberIdentity(@NonNull UUID memberTwincodeId, @NonNull Permission memberPermission, @NonNull CryptoService.PublicKeyData memberPublicKey) {
             this.memberTwincodeId = memberTwincodeId;
             this.memberPermission = memberPermission;
             this.memberPublicKey = memberPublicKey;
+        }
+
+        @Override
+        @NonNull
+        public String toString() {
+            return memberTwincodeId + "[" + memberPermission.value + "]";
         }
     }
 

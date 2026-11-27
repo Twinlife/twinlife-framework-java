@@ -11,6 +11,7 @@ package org.twinlife.twinlife;
 
 import androidx.annotation.NonNull;
 
+import org.twinlife.twinlife.modules.TwinlifeModule;
 import org.twinlife.twinlife.util.BinaryCompactDecoder;
 import org.twinlife.twinlife.util.Utils;
 
@@ -29,6 +30,7 @@ public class TwinlifeConfiguration {
     protected RepositoryObjectFactory<?>[] factories;
     protected ProxyDescriptor[] proxies;
     protected String[] tokens;
+    protected TwinlifeModule[] modules;
 
     protected AccountService.AccountServiceConfiguration accountServiceConfiguration;
     protected ConversationService.ConversationServiceConfiguration conversationServiceConfiguration;

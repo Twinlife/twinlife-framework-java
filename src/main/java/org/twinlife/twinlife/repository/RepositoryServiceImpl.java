@@ -20,26 +20,21 @@ import org.twinlife.twinlife.BuildConfig;
 import org.twinlife.twinlife.Connection;
 import org.twinlife.twinlife.BaseServiceImpl;
 import org.twinlife.twinlife.Consumer;
+import org.twinlife.twinlife.ConversationService;
 import org.twinlife.twinlife.DatabaseIdentifier;
 import org.twinlife.twinlife.ErrorCode;
 import org.twinlife.twinlife.Filter;
+import org.twinlife.twinlife.RepositoryContent;
 import org.twinlife.twinlife.RepositoryObject;
 import org.twinlife.twinlife.RepositoryObjectFactory;
 import org.twinlife.twinlife.RepositoryService;
-import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.TrustMethod;
 import org.twinlife.twinlife.TwinlifeContext;
 import org.twinlife.twinlife.TwinlifeImpl;
 import org.twinlife.twinlife.crypto.CryptoServiceImpl;
-import org.twinlife.twinlife.datatype.ArrayData;
-import org.twinlife.twinlife.datatype.Data;
 import org.twinlife.twinlife.twincode.outbound.TwincodeOutboundImpl;
-import org.twinlife.twinlife.util.Logger;
-import org.xmlpull.v1.XmlPullParser;
-import org.xmlpull.v1.XmlPullParserException;
-import org.xmlpull.v1.XmlPullParserFactory;
+import org.twinlife.twinlife.util.Result;
 
-import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -51,14 +46,15 @@ import java.util.UUID;
  * Implementation of the RepositoryService which creates and manages RepositoryObject only stored locally
  * in the database.
  */
-public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.ServiceObserver> implements RepositoryService {
+public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.ServiceObserver> implements RepositoryService, RepositoryServiceProvider.Observer {
     private static final String LOG_TAG = "LocalRepositoryServ...";
     private static final boolean DEBUG = false;
 
     protected final RepositoryServiceProvider mServiceProvider;
+    @NonNull
+    private final RepositoryObjectFactory<?>[] mObjectFactories;
     private final HashMap<UUID, Weight[]> mWeights = new HashMap<>();
     private final Map<DatabaseIdentifier, ObjectStatImpl> mObjectStats = new HashMap<>();
-    private final XmlPullParser mParser;
     @Nullable
     private List<StatQueued> mStatQueue;
 
@@ -86,20 +82,20 @@ public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.Ser
         super(twinlifeImpl, connection);
 
         setServiceConfiguration(new RepositoryServiceConfiguration());
+        mObjectFactories = factories;
         mServiceProvider = new RepositoryServiceProvider(this, twinlifeImpl.getDatabaseService(), factories);
+    }
 
-        XmlPullParser parser = null;
-        try {
-            XmlPullParserFactory factory = XmlPullParserFactory.newInstance();
-            factory.setNamespaceAware(true);
-            parser = factory.newPullParser();
-            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true);
-        } catch (Exception exception) {
-            if (Logger.ERROR) {
-                Logger.exception(LOG_TAG, exception, "start", exception.getMessage());
-            }
-        }
-        mParser = parser;
+    /**
+     * Get the repository object factories, to create another repository service provider
+     * on a snapshot of the database.
+     *
+     * @return the repository object factories given to the service.
+     */
+    @NonNull
+    public RepositoryObjectFactory<?>[] getObjectFactories() {
+
+        return mObjectFactories;
     }
 
     //
@@ -215,7 +211,7 @@ public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.Ser
     @NonNull
     public RepositoryService.FindResult findWithSignature(@NonNull String signature, @NonNull RepositoryObjectFactory<?>[] factories) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "findObject: findWithSignature=" + signature);
+            Log.d(LOG_TAG, "findWithSignature: signature=" + signature);
         }
 
         if (!isServiceOn()) {
@@ -347,8 +343,8 @@ public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.Ser
         }
 
         if (factory.isLocal()) {
-            final RepositoryObject object = mServiceProvider.createObject(UUID.randomUUID(), dbFactory, initializer);
-            complete.onGet(object == null ? ErrorCode.NO_STORAGE_SPACE : ErrorCode.SUCCESS, object);
+            final Pair<ErrorCode, RepositoryObject> result = mServiceProvider.createObject(UUID.randomUUID(), dbFactory, initializer);
+            complete.onGet(result.first, result.second);
             return;
         }
         complete.onGet(ErrorCode.FEATURE_NOT_IMPLEMENTED, null);
@@ -387,7 +383,7 @@ public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.Ser
 
     public void syncObjectAfterRestore(@NonNull TwinlifeContext twinlifeContext, @NonNull RepositoryObject object, @NonNull Consumer<RepositoryObject> consumer) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "updateObjectAfterRestore: object=" + object);
+            Log.d(LOG_TAG, "syncObjectAfterRestore: object=" + object);
         }
 
         RepositoryObjectFactoryImpl<?> factory = mServiceProvider.getFactory(object.getDatabaseId().getSchemaId());
@@ -417,6 +413,19 @@ public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.Ser
         factory.deleteObject(twinlifeContext, object, consumer);
     }
 
+    /**
+     * Restore in place an object that already exists in the database: its name, description and
+     * attributes are replaced by the backup content and the backup modification date is used.
+     *
+     * @param schemaId the object schema.
+     * @param databaseId the local database identifier.
+     * @param objectId the object uuid.
+     * @param creationDate the creation date from the backup (informational, the local one is kept).
+     * @param modificationDate the modification date from the backup.
+     * @param attributes the attributes from the backup.
+     * @return the updated object or null if it was not found.
+     */
+    @Nullable
     public RepositoryObject restoreExistingObject(@NonNull UUID schemaId, long databaseId, @NonNull UUID objectId, long creationDate,
                                                   long modificationDate, @NonNull List<AttributeNameValue> attributes) {
         if (DEBUG) {
@@ -439,9 +448,13 @@ public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.Ser
         String name = AttributeNameValue.getStringAttribute(attributes, "name");
         String description = AttributeNameValue.getStringAttribute(attributes, "description");
 
-        factory.loadObject(repositoryObject, name, description, attributes, repositoryObject.getModificationDate());
+        factory.loadObject(repositoryObject, name, description, attributes, modificationDate);
 
-        mServiceProvider.updateObject(repositoryObject, repositoryObject.getModificationDate());
+        final ErrorCode errorCode = mServiceProvider.updateObject(repositoryObject, modificationDate);
+        if (errorCode != ErrorCode.SUCCESS) {
+            Log.w(LOG_TAG, "Cannot save restored object " + objectId + ": " + errorCode);
+            return null;
+        }
 
         return repositoryObject;
     }
@@ -453,7 +466,7 @@ public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.Ser
         }
 
         if (!isServiceOn()) {
-
+            complete.onGet(ErrorCode.SERVICE_UNAVAILABLE, null);
             return;
         }
 
@@ -480,6 +493,148 @@ public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.Ser
         }
 
         mServiceProvider.setOwner(factory, newOwner);
+    }
+
+    /**
+     * Create a content represented by a list of attributes or an array of bytes for a given repository object.
+     * The repository object may have several contents identified by a type.  The optional expiration
+     * date allows to delete these contents when the deadline is passed.  When the repository object is
+     * deleted, the associated contents are also deleted.
+     * @param object the repository object.
+     * @param type the content type (free integer whose meaning is specific to the repository object).
+     * @param attributes the list of attributes to save in the content.
+     * @param descriptorId the optional descriptor id.
+     * @param expirationDate when > 0, the expiration date.
+     * @return the content object or an error code.
+     */
+    @Override
+    @NonNull
+    public Result<RepositoryContent> createContent(@NonNull RepositoryObject object, int type, @NonNull List<AttributeNameValue> attributes,
+                                                  @Nullable ConversationService.DescriptorId descriptorId, long expirationDate) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "createContent: object=" + object + " type=" + type + " attributes=" + attributes + " descriptorId=" + descriptorId + " expirationDate=" + expirationDate);
+        }
+
+        if (!isServiceOn()) {
+            return new Result<>(ErrorCode.SERVICE_UNAVAILABLE);
+        }
+
+        return mServiceProvider.createContent(object, type, attributes, descriptorId, expirationDate);
+    }
+
+    @Override
+    @NonNull
+    public Result<RepositoryContent> createContent(@NonNull RepositoryObject object, int type, @NonNull byte[] contentBytes,
+                                                  @Nullable ConversationService.DescriptorId descriptorId, long expirationDate) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "createContent: object=" + object + " type=" + type + " contentBytes=" + contentBytes.length + " descriptorId=" + descriptorId + " expirationDate=" + expirationDate);
+        }
+
+        if (!isServiceOn()) {
+            return new Result<>(ErrorCode.SERVICE_UNAVAILABLE);
+        }
+
+        return mServiceProvider.createContent(object, type, contentBytes, descriptorId, expirationDate);
+    }
+
+    /**
+     * Update the repository content with a new list of attributes or a new raw content.
+     * @param content the content to update.
+     * @param attributes the new list of attributes.
+     * @return SUCCESS if the operation succeeded or an error code.
+     */
+    @Override
+    @NonNull
+    public ErrorCode updateContent(@NonNull RepositoryContent content, @NonNull List<AttributeNameValue> attributes) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "updateContent: content=" + content + " attributes=" + attributes);
+        }
+
+        if (!isServiceOn()) {
+            return ErrorCode.SERVICE_UNAVAILABLE;
+        }
+        if (!(content instanceof RepositoryContentImpl)) {
+            return ErrorCode.BAD_REQUEST;
+        }
+
+        return mServiceProvider.updateContent((RepositoryContentImpl) content, attributes);
+    }
+
+    @Override
+    @NonNull
+    public ErrorCode updateContent(@NonNull RepositoryContent content, @NonNull byte[] contentBytes) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "updateContent: content=" + content + " contentBytes=" + contentBytes.length);
+        }
+
+        if (!isServiceOn()) {
+            return ErrorCode.SERVICE_UNAVAILABLE;
+        }
+        if (!(content instanceof RepositoryContentImpl)) {
+            return ErrorCode.BAD_REQUEST;
+        }
+
+        return mServiceProvider.updateContent((RepositoryContentImpl) content, contentBytes);
+    }
+
+    /**
+     * Delete the repository content.
+     * @param content the content to delete.
+     * @return SUCCESS if the operation succeeded or an error code.
+     */
+    @Override
+    @NonNull
+    public ErrorCode deleteContent(@NonNull RepositoryContent content) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "deleteContent: content=" + content);
+        }
+
+        if (!isServiceOn()) {
+            return ErrorCode.SERVICE_UNAVAILABLE;
+        }
+
+        return mServiceProvider.deleteContent(content);
+    }
+
+    /**
+     * Get the content from its database identifier.
+     * @param contentId the content identifier.
+     * @return the content or an error code.
+     */
+    @Override
+    @NonNull
+    public Result<RepositoryContent> getContent(@NonNull RepositoryObject subject, long contentId) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "getContent: subject=" + subject + " contentId=" + contentId);
+        }
+
+        if (!isServiceOn()) {
+            return new Result<>(ErrorCode.SERVICE_UNAVAILABLE);
+        }
+
+        return mServiceProvider.getContent(subject, contentId);
+    }
+
+    /**
+     * Get the list of contents for a repository subject and before the given
+     * creation date.
+     * @param subject the repository subject for which to retrieve the content.
+     * @param beforeTimestamp when > 0, filter to return contents created before the given timestamp.
+     * @param maxCount the max number of contents to return.
+     * @return the list of contents.
+     */
+    @Override
+    @NonNull
+    public List<RepositoryContent> listContents(@NonNull RepositoryObject subject, long beforeTimestamp, int maxCount) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "listContents: subject=" + subject + " beforeTimestamp=" + beforeTimestamp + " maxCount=" + maxCount);
+        }
+
+        if (!isServiceOn()) {
+            return new ArrayList<>();
+        }
+
+        return mServiceProvider.listContents(subject, beforeTimestamp, maxCount);
     }
 
     @Override
@@ -516,9 +671,8 @@ public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.Ser
         }
 
         if (stats != null) {
-            final Weight[] weights = mWeights.get(stats.getObjectSchemaId());
             synchronized (this) {
-                stats.increment(kind, weights);
+                stats.increment(kind, mWeights.get(stats.getObjectSchemaId()));
             }
             mServiceProvider.updateObjectStats(stats);
         }
@@ -558,9 +712,8 @@ public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.Ser
         }
 
         if (stats != null) {
-            final Weight[] weights = mWeights.get(stats.getObjectSchemaId());
             synchronized (this) {
-                stats.update(kind, weights, value);
+                stats.update(kind, mWeights.get(stats.getObjectSchemaId()), value);
             }
             mServiceProvider.updateObjectStats(stats);
         }
@@ -581,16 +734,13 @@ public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.Ser
         // Step 1: freeze the stats and collect the objects of the given schema with their corresponding computed scale factor.
         synchronized (this) {
             // Freeze the stats and queue them.
-            if (mStatQueue != null) {
+            if (mStatQueue == null) {
                 mStatQueue = new ArrayList<>();
             }
         }
 
-        // Step 2: get the object stats from the database.
-        final UUID schemaId = factory.getSchemaId();
-        final Map<DatabaseIdentifier, Pair<ObjectStatImpl, Integer>> stats = mServiceProvider.loadStats(schemaId);
-
-        // Step 3: update the scores.
+        // Step 2: update the scores (not implemented: the score computation below is kept for reference,
+        // the object stats must be loaded with mServiceProvider.loadStats(factory.getSchemaId()) when it is enabled).
         List<RepositoryObject> result = new ArrayList<>();
         /* Map<ObjectImpl, Double> objectScales = new HashMap<>();
         Set<ObjectImpl> objects = objectScales.keySet();
@@ -646,8 +796,8 @@ public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.Ser
         long certifiedCount = 0;
         long invitationCodeCount = 0;
         synchronized (this) {
-            // Freeze the stats and queue them.
-            if (mStatQueue != null) {
+            // Freeze the stats and queue them until checkpointStats() is called.
+            if (mStatQueue == null) {
                 mStatQueue = new ArrayList<>();
             }
             for (Map.Entry<DatabaseIdentifier, Pair<ObjectStatImpl, Integer>> item : stats.entrySet()) {
@@ -718,37 +868,12 @@ public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.Ser
         }
     }
 
-    @Nullable
-    List<AttributeNameValue> deserializeContent(@NonNull String content) {
-        if (DEBUG) {
-            Log.d(LOG_TAG, "deserializeContent: content=" + content);
-        }
-
-        ArrayData arrayData = new ArrayData();
-        synchronized (mParser) {
-            try {
-                mParser.setInput(new StringReader(content));
-                arrayData.parse(mParser);
-            } catch (XmlPullParserException | SerializerException ignored) {
-                return null;
-            }
-        }
-
-        List<Data> values = arrayData.getValues();
-        if (values.size() == 1) {
-            Data value = values.get(0);
-
-            return value.isArrayData() ? ((ArrayData) value).getData() : new ArrayList<>();
-        }
-
-        return new ArrayList<>();
-    }
-
     //
-    // Private Methods
+    // Implement RepositoryServiceProvider.Observer interface
     //
 
-    void notifyInvalid(@NonNull RepositoryObject object) {
+    @Override
+    public void notifyInvalid(@NonNull RepositoryObject object) {
         if (DEBUG) {
             Log.d(LOG_TAG, "notifyInvalid: object=" + object);
         }
@@ -757,6 +882,10 @@ public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.Ser
             mTwinlifeExecutor.execute(() -> serviceObserver.onInvalidObject(object));
         }
     }
+
+    //
+    // Private Methods
+    //
 
     private void flushQueuedStats() {
         if (DEBUG) {
@@ -786,9 +915,13 @@ public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.Ser
 
         final UUID id = object.getId();
 
-        mServiceProvider.deleteObject(object);
-        complete.onGet(ErrorCode.SUCCESS, id);
+        final ErrorCode errorCode = mServiceProvider.deleteObject(object);
+        if (errorCode != ErrorCode.SUCCESS) {
+            complete.onGet(errorCode, null);
+            return;
+        }
 
+        complete.onGet(ErrorCode.SUCCESS, id);
         for (RepositoryService.ServiceObserver serviceObserver : getServiceObservers()) {
             mTwinlifeExecutor.execute(() -> serviceObserver.onDeleteObject(id));
         }
@@ -800,7 +933,11 @@ public class RepositoryServiceImpl extends BaseServiceImpl<RepositoryService.Ser
             Log.d(LOG_TAG, "onUpdateObject object=" + object + " modificationDate=" + modificationDate);
         }
 
-        mServiceProvider.updateObject(object, modificationDate);
+        final ErrorCode errorCode = mServiceProvider.updateObject(object, modificationDate);
+        if (errorCode != ErrorCode.SUCCESS) {
+            complete.onGet(errorCode, null);
+            return;
+        }
 
         complete.onGet(ErrorCode.SUCCESS, object);
         for (RepositoryService.ServiceObserver serviceObserver : getServiceObservers()) {

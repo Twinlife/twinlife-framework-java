@@ -29,6 +29,7 @@ import org.twinlife.twinlife.DatabaseCursor;
 import org.twinlife.twinlife.DatabaseException;
 import org.twinlife.twinlife.DatabaseIdentifier;
 import org.twinlife.twinlife.DatabaseObject;
+import org.twinlife.twinlife.DatabaseService;
 import org.twinlife.twinlife.DatabaseTable;
 import org.twinlife.twinlife.DisplayCallsMode;
 import org.twinlife.twinlife.Filter;
@@ -36,7 +37,6 @@ import org.twinlife.twinlife.Permission;
 import org.twinlife.twinlife.RepositoryObject;
 import org.twinlife.twinlife.Twincode;
 import org.twinlife.twinlife.TwincodeOutbound;
-import org.twinlife.twinlife.TwinlifeImpl;
 import org.twinlife.twinlife.database.Columns;
 import org.twinlife.twinlife.database.ConversationsCleaner;
 import org.twinlife.twinlife.database.DatabaseServiceImpl;
@@ -44,9 +44,14 @@ import org.twinlife.twinlife.database.DatabaseServiceProvider;
 import org.twinlife.twinlife.database.QueryBuilder;
 import org.twinlife.twinlife.database.Tables;
 import org.twinlife.twinlife.database.Transaction;
+import org.twinlife.twinlife.modules.ConversationProcessor;
+import org.twinlife.twinlife.modules.ConversationObjectFactory;
+import org.twinlife.twinlife.modules.TwinlifeModule;
 import org.twinlife.twinlife.util.EventMonitor;
 import org.twinlife.twinlife.util.Logger;
+import org.twinlife.twinlife.util.SerializerFactoryImpl;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -194,30 +199,56 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
      *   PRIMARY KEY (twincodeOutboundId, sequenceId, peerTwincodeOutboundId, kind));";
      */
 
+    /**
+     * The observer notified by the conversation service provider.  It also gives the helpers
+     * that the provider needs and which don't depend on the database.
+     */
+    interface Observer extends DatabaseService.Observer {
+
+        /**
+         * The conversations were deleted from the database.
+         *
+         * @param list the list of conversations.
+         */
+        void notifyDeletedConversation(@NonNull List<ConversationImpl> list);
+
+        @NonNull
+        File getFilesDir();
+
+        @NonNull
+        SerializerFactoryImpl getSerializerFactoryImpl();
+    }
+
     @NonNull
-    private final ConversationServiceImpl mService;
-    @NonNull
-    private final TwinlifeImpl mTwinlifeImpl;
+    private final Observer mConversationObserver;
     private final WeakHashMap<DescriptorId, DescriptorImpl> mDescriptorCache;
     private final ConversationFactoryImpl mConversationFactory;
     private final GroupConversationFactoryImpl mGroupConversationFactory;
+    private final List<ConversationObjectFactory> mConversationFactories;
 
     //
     // Implement DatabaseServiceProvider interface
     //
 
-    ConversationServiceProvider(@NonNull ConversationServiceImpl service, @NonNull DatabaseServiceImpl database) {
-        super(service, database, CONVERSATION_TABLE, DatabaseTable.TABLE_CONVERSATION);
+    ConversationServiceProvider(@NonNull Observer observer, @NonNull DatabaseServiceImpl database, @Nullable TwinlifeModule[] modules) {
+        super(observer, database, CONVERSATION_TABLE, DatabaseTable.TABLE_CONVERSATION);
 
         if (DEBUG) {
-            Log.d(LOG_TAG, "ConversationServiceProvider: service=" + service);
+            Log.d(LOG_TAG, "ConversationServiceProvider: observer=" + observer);
         }
 
-        mTwinlifeImpl = service.getTwinlifeImpl();
-        mService = service;
+        mConversationObserver = observer;
         mDescriptorCache = new WeakHashMap<>();
         mConversationFactory = new ConversationFactoryImpl(database);
         mGroupConversationFactory = new GroupConversationFactoryImpl(database);
+        mConversationFactories = new ArrayList<>();
+        if (modules != null) {
+            for (TwinlifeModule module : modules) {
+                if (module instanceof ConversationObjectFactory) {
+                    mConversationFactories.add((ConversationObjectFactory) module);
+                }
+            }
+        }
     }
 
     protected void onCreate(@NonNull Transaction transaction) throws DatabaseException {
@@ -327,7 +358,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
 
         onCreate(transaction);
         if (oldVersion < 20) {
-            MigrateConversation migrateConversation = new MigrateConversation(mService, mDatabase);
+            MigrateConversation migrateConversation = new MigrateConversation(mConversationObserver.getSerializerFactoryImpl(), mDatabase);
 
             migrateConversation.onUpgrade(transaction, oldVersion, newVersion);
         } else if (oldVersion == 20) {
@@ -408,7 +439,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                 }
             }
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
         EventMonitor.event("Load conversations", startTime);
 
@@ -426,7 +457,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                 transaction.commit();
 
             } catch (Exception exception) {
-                mService.onDatabaseException(exception);
+                mConversationObserver.onDatabaseException(exception);
             }
         }
         return result;
@@ -571,7 +602,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                 }
             }
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
         return null;
     }
@@ -629,7 +660,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             }
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
         return null;
     }
@@ -697,7 +728,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
 
             }
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
         return null;
     }
@@ -777,7 +808,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             }
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
         return null;
     }
@@ -803,7 +834,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             transaction.insertOrThrow(Tables.CONVERSATION, null, values);
             transaction.commit();
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
             return null;
         }
 
@@ -836,7 +867,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
     }
 
@@ -864,7 +895,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
     }
 
@@ -940,7 +971,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
         }
 
         if (!deletedList.isEmpty()) {
-            mService.notifyDeletedConversation(deletedList);
+            mConversationObserver.notifyDeletedConversation(deletedList);
         }
     }
 
@@ -982,7 +1013,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             mDatabase.evictCache(identifier);
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
     }
 
@@ -1078,7 +1109,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             });
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
 
         return result == null ? 0 : result;
@@ -1127,7 +1158,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             }
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
         return result;
     }
@@ -1171,7 +1202,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             }
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
 
         return result;
@@ -1200,7 +1231,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
         }
         query.filterBefore("d.creationDate", beforeTimestamp);
         if (type != null) {
-            query.filterInt("d.descriptorType", fromDescriptorType(type));
+            query.filterInt("d.descriptorType", type.getCode());
         }
 
         final Set<UUID> twincodes = new HashSet<>();
@@ -1216,7 +1247,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             }
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
         return twincodes;
     }
@@ -1429,7 +1460,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             }
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
 
         // Get the descriptor annotations in a second query.
@@ -1485,7 +1516,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                 if (Logger.ERROR) {
                     Logger.exception(LOG_TAG, exception, "exception", exception.getMessage());
                 }
-                mService.onDatabaseException(exception);
+                mConversationObserver.onDatabaseException(exception);
             }
         }
 
@@ -1495,7 +1526,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                 transaction.commit();
 
             } catch (Exception exception) {
-                mService.onDatabaseException(exception);
+                mConversationObserver.onDatabaseException(exception);
             }
         }
         return descriptorImpls;
@@ -1518,7 +1549,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                 return null;
             }
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
             return null;
         }
 
@@ -1559,7 +1590,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             descriptor.setAnnotations(annotations);
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
             return null;
         }
 
@@ -1627,6 +1658,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
         }
 
         switch (descriptorType) {
+            case 0:
             case 1: // Generic descriptor (not used)
                 return null;
 
@@ -1696,8 +1728,19 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                         readDate, updateDate, peerDeleteDate, deleteDate, expireTimeout, flags, content, value);
 
             default:
-                return null;
+                break;
         }
+
+        // Create the descriptor with the first factory that recognizes the descriptorType.
+        // It is assumed that each factory uses a separate range of descriptor types that don't overlap each other.
+        for (ConversationObjectFactory factory : mConversationFactories) {
+            final DescriptorImpl descriptor = factory.createDescriptor(descriptorType, descriptorId, cid, sendTo, replyTo, creationDate, sendDate, receiveDate,
+                    readDate, updateDate, peerDeleteDate, deleteDate, expireTimeout, flags, content, value);
+            if (descriptor != null) {
+                return descriptor;
+            }
+        }
+        return null;
     }
 
     @NonNull
@@ -1707,7 +1750,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             return "";
         }
         if (types.length == 1) {
-            return "d.descriptorType = " + fromDescriptorType(types[0]);
+            return "d.descriptorType = " + types[0].getCode();
         }
         StringBuilder sb = new StringBuilder();
         sb.append("d.descriptorType IN(");
@@ -1717,7 +1760,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                 sb.append(",");
             }
             needSep = true;
-            sb.append(fromDescriptorType(type));
+            sb.append(type.getCode());
         }
         sb.append(")");
         return sb.toString();
@@ -1734,13 +1777,9 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             return sequenceId;
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
         return -1L;
-    }
-
-    interface DescriptorFactory<D extends DescriptorImpl> {
-        D create(long id, long sequenceId, long cid);
     }
 
     /**
@@ -1754,7 +1793,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
      * @return the descriptor instance or null.
      */
     @Nullable
-    <D extends DescriptorImpl> D createDescriptor(@NonNull Conversation conversation, @NonNull DescriptorFactory<D> factory) {
+    <D extends DescriptorImpl> D createDescriptor(@NonNull Conversation conversation, @NonNull ConversationProcessor.DescriptorFactory<D> factory) {
         if (DEBUG) {
             Log.d(LOG_TAG, "createDescriptor: conversation=" + conversation);
         }
@@ -1771,7 +1810,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             return result;
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -1823,7 +1862,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                 values.put(Columns.REPLY_TO, replyToDescriptorId);
             }
         }
-        values.put(Columns.DESCRIPTOR_TYPE, fromDescriptorType(descriptorImpl.getType()));
+        values.put(Columns.DESCRIPTOR_TYPE, descriptorImpl.getDescriptorCode());
         values.put(Columns.EXPIRE_TIMEOUT, descriptorImpl.getExpireTimeout());
         values.put(Columns.FLAGS, descriptorImpl.getFlags());
         if (descriptorImpl.getSentTimestamp() < 0) {
@@ -1895,7 +1934,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             return invitation;
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -1944,7 +1983,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
             return Result.ERROR;
         }
         return result;
@@ -1987,7 +2026,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
     }
 
@@ -2031,7 +2070,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
     }
 
@@ -2057,7 +2096,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
     }
 
@@ -2104,7 +2143,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                             + " INNER JOIN operation AS o ON d.id = o.descriptor"
                             + " WHERE d.cid=? AND d.twincodeOutbound=? AND d.sequenceId<=?"
                             + " AND d.descriptorType != 2 AND d.descriptorType != 5 AND d.descriptorType != 7 "
-                            + " AND d.descriptorType != 9 AND d.descriptorType != 11)", params, deletedOperations);
+                            + " AND d.descriptorType != 9 AND d.descriptorType != 11", params, deletedOperations);
 
                     // Step 2: use a subquery to delete the annotations since DELETE+JOIN is not possible with SQLite.
                     // We only delete the annotations of deleted descriptors.
@@ -2126,7 +2165,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                         transaction.update(Tables.DESCRIPTOR, values, "cid=? AND twincodeOutbound=? AND sequenceId <=?"
                                 + " AND (descriptorType=5 OR descriptorType=7)", params);
                     } catch (DatabaseException sqlException) {
-                        mService.onDatabaseException(sqlException);
+                        mConversationObserver.onDatabaseException(sqlException);
                     }
 
                 } else {
@@ -2155,7 +2194,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
         return deleted;
     }
@@ -2243,11 +2282,11 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                 transaction.commit();
 
             } catch (DatabaseException exception) {
-                mService.onDatabaseException(exception);
+                mConversationObserver.onDatabaseException(exception);
             }
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
 
         @SuppressWarnings("unchecked")
@@ -2264,7 +2303,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             Log.d(LOG_TAG, "deleteDescriptorImpl: conversation=" + conversation + " descriptor=" + descriptor);
         }
 
-        descriptor.delete(mTwinlifeImpl.getFilesDir());
+        descriptor.delete(mConversationObserver.getFilesDir());
 
         deleteDescriptor(conversation, descriptor.getDescriptorId());
     }
@@ -2282,7 +2321,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
     }
 
@@ -2328,7 +2367,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                         + " AND d.descriptorType != 7 AND d.descriptorType != 9 AND d.descriptorType != 11");
             }
             query.append(" AND (");
-            query.filterLong("d.twincodeOutbound", ownerTwincodeId);
+            query.filter("d.twincodeOutbound=?", Long.toString(ownerTwincodeId));
             query.append(" OR d.deleteDate = 0)");
 
             try (DatabaseCursor cursor = mDatabase.execQuery(query)) {
@@ -2368,7 +2407,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                     }
                 }
             } catch (DatabaseException exception) {
-                mService.onDatabaseException(exception);
+                mConversationObserver.onDatabaseException(exception);
             }
 
             if (updatePeerDeleteDate != null) {
@@ -2384,7 +2423,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
 
         return deleteList;
@@ -2461,7 +2500,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                 }
             }
         } catch (DatabaseException sqlException) {
-            mService.onDatabaseException(sqlException);
+            mConversationObserver.onDatabaseException(sqlException);
         }
         return annotations;
     }
@@ -2538,7 +2577,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                     }
                 }
             } catch (DatabaseException sqlException) {
-                mService.onDatabaseException(sqlException);
+                mConversationObserver.onDatabaseException(sqlException);
             }
 
             try {
@@ -2608,12 +2647,12 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                     reloadAnnotations(descriptorImpl);
                 }
             } catch (Exception exception) {
-                mService.onDatabaseException(exception);
+                mConversationObserver.onDatabaseException(exception);
             }
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
 
         return modified;
@@ -2700,7 +2739,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                 reloadAnnotations(descriptorImpl);
             }
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
 
         return modified;
@@ -2737,7 +2776,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             }
 
         } catch (Exception sqlException) {
-            mService.onDatabaseException(sqlException);
+            mConversationObserver.onDatabaseException(sqlException);
         }
 
         return modified;
@@ -2809,7 +2848,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             }
 
         } catch (Exception sqlException) {
-            mService.onDatabaseException(sqlException);
+            mConversationObserver.onDatabaseException(sqlException);
         }
         return modified;
     }
@@ -2852,7 +2891,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                 }
             }
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
         return result;
     }
@@ -2907,7 +2946,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                 }
             }
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
         descriptorImpl.setAnnotations(annotations);
     }
@@ -2934,117 +2973,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                 + " LEFT JOIN conversation AS c ON op.cid = c.id", null)) {
             while (cursor.moveToNext()) {
                 final long operationId = cursor.getLong(0);
-                final long creationDate = cursor.getLong(1);
-                final long cid = cursor.getLong(2);
-                final int type = cursor.getInt(3);
-                final long descriptorId = cursor.isNull(4) ? 0 : cursor.getLong(4);
-                final long chunkStart = cursor.getLong(5);
-                final long groupId = cursor.getLong(7);
-                final Operation operation;
-                final DatabaseIdentifier conversationId = new DatabaseIdentifier(groupId > 0 ? mGroupConversationFactory : mConversationFactory, cid);
-                switch (type) {
-                    case 0:
-                        operation = new ResetConversationOperation(operationId, conversationId, creationDate,
-                                descriptorId, cursor.getBlob(6));
-                        break;
-
-                    case 1:
-                        operation = new SynchronizeConversationOperation(operationId, conversationId, creationDate);
-                        break;
-
-                    case 2:
-                        operation = new PushObjectOperation(operationId, conversationId, creationDate, descriptorId);
-                        break;
-
-                    case 4:
-                        operation = new PushFileOperation(operationId, conversationId, creationDate, descriptorId, chunkStart);
-                        break;
-
-                    case 5:
-                        operation = new UpdateDescriptorTimestampOperation(operationId, conversationId, creationDate,
-                                descriptorId, cursor.getBlob(6));
-                        break;
-
-                    case 6:
-                        operation = new GroupInviteOperation(operationId, Operation.Type.INVITE_GROUP, conversationId, creationDate,
-                                descriptorId);
-                        break;
-
-                    case 7:
-                        operation = new GroupInviteOperation(operationId, Operation.Type.WITHDRAW_INVITE_GROUP, conversationId, creationDate,
-                                descriptorId);
-                        break;
-
-                    case 8:
-                        operation = new GroupJoinOperation(operationId, Operation.Type.JOIN_GROUP, conversationId, creationDate,
-                                descriptorId, cursor.getBlob(6));
-                        break;
-
-                    case 9:
-                        operation = new GroupLeaveOperation(operationId, Operation.Type.LEAVE_GROUP, conversationId, creationDate,
-                                descriptorId, cursor.getBlob(6));
-                        break;
-
-                    case 10:
-                        operation = new GroupUpdateOperation(operationId, Operation.Type.UPDATE_GROUP_MEMBER, conversationId,
-                                creationDate, descriptorId, cursor.getBlob(6));
-                        break;
-
-                    case 11:
-                        operation = new PushGeolocationOperation(operationId, conversationId, creationDate, descriptorId);
-                        break;
-
-                    case 12:
-                        operation = new PushTwincodeOperation(operationId, conversationId, creationDate, descriptorId);
-                        break;
-
-                    case 14:
-                        operation = new UpdateAnnotationsOperation(operationId, conversationId, creationDate, descriptorId);
-                        break;
-
-                    case 15: // Added 2024-09-09
-                        operation = new GroupJoinOperation(operationId, Operation.Type.INVOKE_JOIN_GROUP, conversationId, creationDate,
-                                descriptorId, cursor.getBlob(6));
-                        break;
-
-                    case 16:
-                        operation = new GroupLeaveOperation(operationId, Operation.Type.INVOKE_LEAVE_GROUP, conversationId, creationDate,
-                                descriptorId, cursor.getBlob(6));
-                        break;
-
-                    case 17:
-                        operation = new GroupJoinOperation(operationId, Operation.Type.INVOKE_ADD_MEMBER, conversationId, creationDate,
-                                descriptorId, cursor.getBlob(6));
-                        break;
-
-                    case 18: // Added 2025-05-21
-                        operation = new UpdateDescriptorOperation(operationId, conversationId, creationDate,
-                                descriptorId, cursor.getBlob(6));
-                        break;
-
-                    case 19: // Added 2026-03-20
-                        operation = new PushPollOperation(operationId, conversationId, creationDate, descriptorId);
-                        break;
-
-                    case 20: // Added 2026-04-09
-                        operation = new GroupJoinOperation(operationId, Operation.Type.INVOKE_ROSTER_REMOVE, conversationId, creationDate,
-                                descriptorId, cursor.getBlob(6));
-                        break;
-
-                    case 21: // Added 2026-07-07
-                        operation = new PushContactShareOperation(operationId, conversationId, creationDate, descriptorId);
-                        break;
-
-                    case 22: // Added 2026-07-08
-                        operation = new AnswerContactShareOperation(operationId, conversationId, creationDate, descriptorId);
-                        break;
-
-                    case 3:  // Transient operation should never be saved!
-                    case 13: // Push command
-                    default:
-                        operation = null;
-                        break;
-                }
+                final Operation operation = loadOperation(operationId, cursor);
                 if (operation != null) {
                     operations.add(operation);
                 } else {
@@ -3055,7 +2984,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                 }
             }
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
 
         if (toDeleteList != null) {
@@ -3064,10 +2993,113 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
                 transaction.commit();
 
             } catch (Exception exception) {
-                mService.onDatabaseException(exception);
+                mConversationObserver.onDatabaseException(exception);
             }
         }
         return operations;
+    }
+
+    @Nullable
+    private Operation loadOperation(long operationId, @NonNull DatabaseCursor cursor) throws DatabaseException {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "loadOperation operationId=" + operationId);
+        }
+
+        final long creationDate = cursor.getLong(1);
+        final long cid = cursor.getLong(2);
+        final int type = cursor.getInt(3);
+        final long descriptorId = cursor.isNull(4) ? 0 : cursor.getLong(4);
+        final long chunkStart = cursor.getLong(5);
+        final long groupId = cursor.getLong(7);
+        final DatabaseIdentifier conversationId = new DatabaseIdentifier(groupId > 0 ? mGroupConversationFactory : mConversationFactory, cid);
+        switch (type) {
+            case 0:
+                return new ResetConversationOperation(operationId, conversationId, creationDate, descriptorId, cursor.getBlob(6));
+
+            case 1:
+                return new SynchronizeConversationOperation(operationId, conversationId, creationDate);
+
+            case 2:
+                return new PushObjectOperation(operationId, conversationId, creationDate, descriptorId);
+
+            case 4:
+                return new PushFileOperation(operationId, conversationId, creationDate, descriptorId, chunkStart);
+
+            case 5:
+                return new UpdateDescriptorTimestampOperation(operationId, conversationId, creationDate,
+                        descriptorId, cursor.getBlob(6));
+
+            case 6:
+                return new GroupInviteOperation(operationId, Operation.Type.INVITE_GROUP, conversationId, creationDate, descriptorId);
+
+            case 7:
+                return new GroupInviteOperation(operationId, Operation.Type.WITHDRAW_INVITE_GROUP, conversationId, creationDate, descriptorId);
+
+            case 8:
+                return new GroupJoinOperation(operationId, Operation.Type.JOIN_GROUP, conversationId, creationDate,
+                        descriptorId, cursor.getBlob(6));
+
+            case 9:
+                return new GroupLeaveOperation(operationId, Operation.Type.LEAVE_GROUP, conversationId, creationDate,
+                        descriptorId, cursor.getBlob(6));
+
+            case 10:
+                return new GroupUpdateOperation(operationId, Operation.Type.UPDATE_GROUP_MEMBER, conversationId,
+                        creationDate, descriptorId, cursor.getBlob(6));
+
+            case 11:
+                return new PushGeolocationOperation(operationId, conversationId, creationDate, descriptorId);
+
+            case 12:
+                return new PushTwincodeOperation(operationId, conversationId, creationDate, descriptorId);
+
+            case 14:
+                return new UpdateAnnotationsOperation(operationId, conversationId, creationDate, descriptorId);
+
+            case 15: // Added 2024-09-09
+                return new GroupJoinOperation(operationId, Operation.Type.INVOKE_JOIN_GROUP, conversationId, creationDate,
+                        descriptorId, cursor.getBlob(6));
+
+            case 16:
+                return new GroupLeaveOperation(operationId, Operation.Type.INVOKE_LEAVE_GROUP, conversationId, creationDate,
+                        descriptorId, cursor.getBlob(6));
+
+            case 17:
+                return new GroupJoinOperation(operationId, Operation.Type.INVOKE_ADD_MEMBER, conversationId, creationDate,
+                        descriptorId, cursor.getBlob(6));
+
+            case 18: // Added 2025-05-21
+                return new UpdateDescriptorOperation(operationId, conversationId, creationDate,
+                        descriptorId, cursor.getBlob(6));
+
+            case 19: // Added 2026-03-20
+                return new PushPollOperation(operationId, conversationId, creationDate, descriptorId);
+
+            case 20: // Added 2026-04-09
+                return new GroupLeaveOperation(operationId, Operation.Type.INVOKE_ROSTER_REMOVE, conversationId, creationDate,
+                        descriptorId, cursor.getBlob(6));
+
+            case 21: // Added 2026-07-07
+                return new PushContactShareOperation(operationId, conversationId, creationDate, descriptorId);
+
+            case 22: // Added 2026-07-08
+                return new AnswerContactShareOperation(operationId, conversationId, creationDate, descriptorId);
+
+            case 3:  // Transient operation should never be saved!
+            case 13: // Push command
+                return null;
+
+            default:
+                break;
+        }
+
+        for (ConversationObjectFactory factory : mConversationFactories) {
+            final Operation operation = factory.createOperation(type, operationId, conversationId, creationDate, descriptorId, cursor.getBlob(6));
+            if (operation != null) {
+                return operation;
+            }
+        }
+        return null;
     }
 
     void storeOperation(@NonNull Operation operation) {
@@ -3080,7 +3112,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
     }
 
@@ -3105,7 +3137,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
     }
 
@@ -3121,7 +3153,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
     }
 
@@ -3135,7 +3167,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mConversationObserver.onDatabaseException(exception);
         }
     }
 
@@ -3151,7 +3183,7 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
         values.put(Columns.ID, id);
         values.put(Columns.CREATION_DATE, operation.getTimestamp());
         values.put(Columns.CID, operation.getConversationId().getId());
-        values.put(Columns.TYPE, fromOperationType(operation.getType()));
+        values.put(Columns.TYPE, operation.getOperationCode());
         if (descriptorId != 0) {
             values.put(Columns.DESCRIPTOR, descriptorId);
         }
@@ -3168,61 +3200,6 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
         // Note chunkStart is always 0 on insert.
         transaction.insertOrThrow(Tables.OPERATION, null, values);
         operation.setId(id);
-    }
-
-    static int fromDescriptorType(@NonNull Descriptor.Type type) {
-        if (DEBUG) {
-            Log.d(LOG_TAG, "fromDescriptorType: type=" + type);
-        }
-
-        // Use a fix mapping to make sure we don't rely on the Enum order.
-        switch (type) {
-            case DESCRIPTOR:
-                return 1;
-
-            case OBJECT_DESCRIPTOR:
-                return 2;
-
-            case TRANSIENT_OBJECT_DESCRIPTOR:
-                return 3;
-
-            case FILE_DESCRIPTOR:
-                return 4;
-
-            case IMAGE_DESCRIPTOR:
-                return 5;
-
-            case AUDIO_DESCRIPTOR:
-                return 6;
-
-            case VIDEO_DESCRIPTOR:
-                return 7;
-
-            case NAMED_FILE_DESCRIPTOR:
-                return 8;
-
-            case INVITATION_DESCRIPTOR:
-                return 9;
-
-            case GEOLOCATION_DESCRIPTOR:
-                return 10;
-
-            case TWINCODE_DESCRIPTOR:
-                return 11;
-
-            case CALL_DESCRIPTOR:
-                return 12;
-
-            case CLEAR_DESCRIPTOR:
-                return 13;
-
-            case POLL_DESCRIPTOR:
-                return 14;
-
-            case CONTACT_SHARE_DESCRIPTOR:
-                return 15;
-        }
-        return 0;
     }
 
     public static int fromAnnotationType(@NonNull AnnotationType type) {
@@ -3255,85 +3232,6 @@ public class ConversationServiceProvider extends DatabaseServiceProvider impleme
 
             case ERROR:
                 return 8;
-        }
-        return 0;
-    }
-
-    private static int fromOperationType(@NonNull Operation.Type type) {
-        if (DEBUG) {
-            Log.d(LOG_TAG, "fromOperationType: type=" + type);
-        }
-
-        // Use a fix mapping to make sure we don't rely on the Enum order.
-        switch (type) {
-            case RESET_CONVERSATION:
-                return 0;
-
-            case SYNCHRONIZE_CONVERSATION:
-                return 1;
-
-            case PUSH_OBJECT:
-                return 2;
-
-            case PUSH_TRANSIENT_OBJECT:
-                return 3;
-
-            case PUSH_FILE:
-                return 4;
-
-            case UPDATE_DESCRIPTOR_TIMESTAMP:
-                return 5;
-
-            case INVITE_GROUP:
-                return 6;
-
-            case WITHDRAW_INVITE_GROUP:
-                return 7;
-
-            case JOIN_GROUP:
-                return 8;
-
-            case LEAVE_GROUP:
-                return 9;
-
-            case UPDATE_GROUP_MEMBER:
-                return 10;
-
-            case PUSH_GEOLOCATION:
-                return 11;
-
-            case PUSH_TWINCODE:
-                return 12;
-
-            case PUSH_COMMAND:
-                return 13;
-
-            case UPDATE_ANNOTATIONS:
-                return 14;
-
-            case INVOKE_JOIN_GROUP: // Added 2024-09-09
-                return 15;
-
-            case INVOKE_LEAVE_GROUP:
-                return 16;
-
-            case INVOKE_ADD_MEMBER:
-                return 17;
-
-            case UPDATE_OBJECT: // Added 2025-05-21
-                return 18;
-
-            case PUSH_POLL: // Added 2026-03-20
-                return 19;
-
-            case INVOKE_ROSTER_REMOVE: // Added 2026-04-09
-                return 20;
-
-            case PUSH_CONTACT_SHARE: // Added 2026-07-07
-                return 21;
-
-            case ANSWER_CONTACT_SHARE: // Added 2026-07-08
-                return 22;
         }
         return 0;
     }

@@ -83,7 +83,9 @@ public interface NotificationService extends BaseService<NotificationService.Ser
                 NEW_GROUP_JOINED,
                 RESET_CONVERSATION,
                 UPDATED_ANNOTATION,
-                NEW_POLL_MESSAGE
+                NEW_POLL_MESSAGE,
+                NEW_CONTACT_SHARE,
+                NEW_CONTACT_INVITATION
         );
 
         /**

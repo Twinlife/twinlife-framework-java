@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2021-2024 twinlife SA.
+ *  Copyright (c) 2021-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -14,16 +14,54 @@ import androidx.annotation.Nullable;
 import org.twinlife.twinlife.Hostname;
 import org.twinlife.twinlife.TurnServer;
 import org.twinlife.twinlife.BuildConfig;
+import org.twinlife.twinlife.BaseService.AttributeNameValue;
 import org.twinlife.twinlife.Decoder;
 import org.twinlife.twinlife.Encoder;
 import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.SerializerFactory;
 import org.twinlife.twinlife.util.BinaryPacketIQ;
 
+import java.util.List;
 import java.util.UUID;
 
 /**
  * Validate configuration response IQ.
+ * Schema version 3
+ *  Date: 2026/11/02
+ * <pre>
+ * {
+ *  "schemaId":"A0589646-2B24-4D22-BE5B-6215482C8748",
+ *  "schemaVersion":"3",
+ *
+ *  "type":"record",
+ *  "name":"OnValidateConfigurationIQ",
+ *  "namespace":"org.twinlife.schemas.account",
+ *  "super":"org.twinlife.schemas.BinaryPacketIQ"
+ *  "fields": [
+ *     {"name":"environmentId", "type":"uuid"},
+ *     {"name":"features", [null, "type":"string"]},
+ *     {"name":"webrtcDisableAEC", [null, "type":"boolean"]},
+ *     {"name":"webrtcDisableNS", [null, "type":"boolean"]},
+ *     {"name":"turnTTL", "type":"int"},
+ *     {"name":"turnServerCount", "type":"int"}, [
+ *        {"name":"turnURL", "type":"string"},
+ *        {"name":"turnUsername", "type":"string"},
+ *        {"name":"turnPassword", "type":"string"},
+ *     ]},
+ *     {"name":"hostnames", "type":"int"}, [
+ *        {"name":"hostname", "type":"string"},
+ *        {"name":"ipv4", "type":"string"},
+ *        {"name":"ipv6", "type":"string"},
+ *     ]}
+ *     {"name":"attributeCount", "type":"int"},
+ *     {"name":"attributes", [
+ *      {"name":"name", "type": "string"}
+ *      {"name":"type", ["long", "string", "uuid"]}
+ *      {"name":"value", "type": ["long", "string", "uuid"]}
+ *     ]}
+ *  ]
+ * }
+ * </pre>
  *
  * Schema version 2
  *  Date: 2023/07/12
@@ -54,7 +92,6 @@ import java.util.UUID;
  *     ]}
  *  ]
  * }
- *
  * </pre>
  *
  * Schema version 1
@@ -115,7 +152,7 @@ class OnValidateConfigurationIQ extends BinaryPacketIQ {
             }
 
             encoder.writeInt(onValidateConfigurationIQ.turnTTL);
-            encoder.writeInt(onValidateConfigurationIQ.turnServers.length);
+            encoder.writeLength(onValidateConfigurationIQ.turnServers.length, 32);
             for (int i = 0; i < onValidateConfigurationIQ.turnServers.length; i++) {
                 TurnServer turnServer = onValidateConfigurationIQ.turnServers[i];
 
@@ -126,13 +163,14 @@ class OnValidateConfigurationIQ extends BinaryPacketIQ {
             if (onValidateConfigurationIQ.hostnames == null) {
                 encoder.writeInt(0);
             } else {
-                encoder.writeInt(onValidateConfigurationIQ.hostnames.length);
+                encoder.writeLength(onValidateConfigurationIQ.hostnames.length, 32);
                 for (Hostname hostname : onValidateConfigurationIQ.hostnames) {
                     encoder.writeString(hostname.hostname);
                     encoder.writeString(hostname.ipv4);
                     encoder.writeString(hostname.ipv6);
                 }
             }
+            encoder.writeAttributes(onValidateConfigurationIQ.attributes);
         }
 
         @Override
@@ -181,9 +219,9 @@ class OnValidateConfigurationIQ extends BinaryPacketIQ {
             }
 
             int turnTTL = decoder.readInt();
-            int value = decoder.readInt();
-            TurnServer[] turnServers = new TurnServer[value];
-            for (int i = 0; i < value; i++) {
+            int count = decoder.readLength(32);
+            TurnServer[] turnServers = new TurnServer[count];
+            for (int i = 0; i < count; i++) {
                 String url = decoder.readString();
                 String username = decoder.readString();
                 String password = decoder.readString();
@@ -191,7 +229,7 @@ class OnValidateConfigurationIQ extends BinaryPacketIQ {
                 turnServers[i] = new TurnServer(url, username, password);
             }
 
-            int hostnameCount = decoder.readInt();
+            int hostnameCount = decoder.readLength(32);
             Hostname[] hostnames = new Hostname[hostnameCount];
             for (int i = 0; i < hostnameCount; i++) {
                 String hostname = decoder.readString();
@@ -199,8 +237,9 @@ class OnValidateConfigurationIQ extends BinaryPacketIQ {
                 String ipv6 = decoder.readString();
                 hostnames[i] = new Hostname(hostname, ipv4, ipv6);
             }
+            List<AttributeNameValue> attributes = deserializeAttributeList(decoder);
             return new OnValidateConfigurationIQ(this, serviceRequestIQ.getRequestId(), environmentId, features, webrtcDisableAEC,
-                    webrtcDisableNS, turnTTL, turnServers, hostnames);
+                    webrtcDisableNS, turnTTL, turnServers, hostnames, attributes);
         }
     }
 
@@ -223,12 +262,15 @@ class OnValidateConfigurationIQ extends BinaryPacketIQ {
     final TurnServer[] turnServers;
     @NonNull
     final Hostname[] hostnames;
+    @Nullable
+    final List<AttributeNameValue> attributes;
 
     OnValidateConfigurationIQ(@NonNull BinaryPacketIQSerializer serializer, long requestId,
                               @NonNull UUID environmentId, @Nullable String features, @Nullable Boolean webrtcDisableAEC,
                               @Nullable Boolean webrtcDisableNS, int turnTTL,
                               @NonNull TurnServer[] turnServers,
-                              @NonNull Hostname[] hostnames) {
+                              @NonNull Hostname[] hostnames,
+                              @Nullable final List<AttributeNameValue> attributes) {
 
         super(serializer, requestId);
 
@@ -239,6 +281,7 @@ class OnValidateConfigurationIQ extends BinaryPacketIQ {
         this.turnTTL = turnTTL;
         this.turnServers = turnServers;
         this.hostnames = hostnames;
+        this.attributes = attributes;
     }
 
     //

@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2016-2023 twinlife SA.
+ *  Copyright (c) 2016-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -236,7 +236,7 @@ class ImageDescriptorImpl extends FileDescriptorImpl implements ConversationServ
         mWidth = (int) extractLong(args, 0, 0);
         mHeight = (int) extractLong(args, 1, 0);
         mEnd = extractLong(args, 2, 0);
-        mExtension = extractString(args, 3, null);
+        mExtension = checkExtension(extractString(args, 3, null));
     }
 
     //
@@ -284,7 +284,7 @@ class ImageDescriptorImpl extends FileDescriptorImpl implements ConversationServ
 
     @Override
     @Nullable
-    String serialize() {
+    protected String serialize() {
 
         return mWidth + FIELD_SEPARATOR + mHeight + FIELD_SEPARATOR + super.serialize();
     }

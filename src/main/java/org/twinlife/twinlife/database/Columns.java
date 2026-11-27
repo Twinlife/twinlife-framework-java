@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2023-2024 twinlife SA.
+ *  Copyright (c) 2023-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -17,6 +17,7 @@ public class Columns {
     public static final String UUID = "uuid";
     public static final String CREATION_DATE = "creationDate";
     public static final String MODIFICATION_DATE = "modificationDate";
+    public static final String EXPIRATION_DATE = "expirationDate";
     public static final String FLAGS = "flags";
     public static final String NAME = "name";
     public static final String DESCRIPTION = "description";

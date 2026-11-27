@@ -5,6 +5,7 @@
  *  Contributors:
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 package org.twinlife.twinlife.image;
@@ -16,6 +17,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.twinlife.twinlife.BuildConfig;
+import org.twinlife.twinlife.DatabaseService;
 import org.twinlife.twinlife.ExportedImageId;
 import org.twinlife.twinlife.DatabaseCursor;
 import org.twinlife.twinlife.DatabaseException;
@@ -23,7 +25,6 @@ import org.twinlife.twinlife.DatabaseTable;
 import org.twinlife.twinlife.ImageId;
 import org.twinlife.twinlife.ImageService;
 import org.twinlife.twinlife.database.Columns;
-import org.twinlife.twinlife.database.DatabaseServiceImpl;
 import org.twinlife.twinlife.database.DatabaseServiceProvider;
 import org.twinlife.twinlife.database.ImagesCleaner;
 import org.twinlife.twinlife.database.Tables;
@@ -36,7 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-class ImageServiceProvider extends DatabaseServiceProvider implements ImagesCleaner {
+public class ImageServiceProvider extends DatabaseServiceProvider implements ImagesCleaner {
     private static final String LOG_TAG = "ImageServicePro...";
     private static final boolean DEBUG = false;
 
@@ -65,16 +66,33 @@ class ImageServiceProvider extends DatabaseServiceProvider implements ImagesClea
      *                     uploadRemain1 INTEGER, uploadRemain2 INTEGER, thumbnail BLOB);
      */
 
-    @NonNull
-    private final ImageServiceImpl mService;
+    // SQL condition matching the images that are not ours: REMOTE (3), MISSING (4), NEED_FETCH (5 or NULL).
+    private static final String REMOTE_FLAGS_CONDITION = "(flags IS NULL OR flags=3 OR flags=4 OR flags=5)";
 
-    ImageServiceProvider(@NonNull ImageServiceImpl service, @NonNull DatabaseServiceImpl database) {
-        super(service, database, IMAGE_CREATE_TABLE, DatabaseTable.TABLE_IMAGE);
+    /**
+     * The observer notified by the image service provider.
+     */
+    public interface Observer extends DatabaseService.Observer {
+
+        /**
+         * The image was deleted from the database.
+         *
+         * @param imageId the image identifier.
+         * @param publicImageId the public image identifier.
+         */
+        void notifyDeleted(@NonNull ImageId imageId, @NonNull UUID publicImageId);
+    }
+
+    @NonNull
+    private final Observer mImageObserver;
+
+    public ImageServiceProvider(@NonNull Observer observer, @NonNull DatabaseService database) {
+        super(observer, database, IMAGE_CREATE_TABLE, DatabaseTable.TABLE_IMAGE);
         if (DEBUG) {
-            Log.d(LOG_TAG, "ImageServiceProvider: service=" + service);
+            Log.d(LOG_TAG, "ImageServiceProvider: observer=" + observer);
         }
 
-        mService = service;
+        mImageObserver = observer;
     }
 
     @Override
@@ -124,32 +142,70 @@ class ImageServiceProvider extends DatabaseServiceProvider implements ImagesClea
             return new ExportedImageId(id, imageId);
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mImageObserver.onDatabaseException(exception);
             return null;
         }
     }
 
+    /**
+     * Save the thumbnail of an image downloaded from the server.  The image status is updated
+     * only when the image is a remote image: an image we own or a local image keeps its status
+     * so that it is still deleted on the server when it is removed.
+     *
+     * @param imageId the image id.
+     * @param status the new status for a remote image.
+     * @param thumbnail the thumbnail data.
+     * @param thumbnailSha the thumbnail SHA256.
+     * @return true if the image was updated.
+     */
     boolean importImage(@NonNull ImageId imageId, @NonNull ImageInfo.Status status, @NonNull byte[] thumbnail,
                         @NonNull byte[] thumbnailSha) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "importImage: imageId=" + imageId );
+            Log.d(LOG_TAG, "importImage: imageId=" + imageId + " status=" + status);
+        }
+
+        final String[] params = { String.valueOf(imageId.getId()) };
+        try (Transaction transaction = newTransaction()) {
+            ContentValues values = new ContentValues();
+            values.put(Columns.UPLOAD_REMAIN1, 0);
+            values.put(Columns.UPLOAD_REMAIN2, 0);
+            values.put(Columns.THUMBNAIL, thumbnail);
+            values.put(Columns.IMAGE_SHAS, thumbnailSha);
+            transaction.update(Tables.IMAGE, values, "id=?", params);
+
+            values = new ContentValues();
+            values.put(Columns.FLAGS, fromImageStatus(status));
+            transaction.update(Tables.IMAGE, values, "id=? AND " + REMOTE_FLAGS_CONDITION, params);
+            transaction.commit();
+            return true;
+
+        } catch (Exception exception) {
+            mImageObserver.onDatabaseException(exception);
+            return false;
+        }
+    }
+
+    /**
+     * Update the status of a remote image (for example to mark it as missing on the server).
+     * Images we own and local images are not modified.
+     *
+     * @param imageId the image id.
+     * @param status the new status.
+     */
+    void setRemoteImageStatus(@NonNull ImageId imageId, @NonNull ImageInfo.Status status) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "setRemoteImageStatus: imageId=" + imageId + " status=" + status);
         }
 
         final String[] params = { String.valueOf(imageId.getId()) };
         try (Transaction transaction = newTransaction()) {
             ContentValues values = new ContentValues();
             values.put(Columns.FLAGS, fromImageStatus(status));
-            values.put(Columns.UPLOAD_REMAIN1, 0);
-            values.put(Columns.UPLOAD_REMAIN2, 0);
-            values.put(Columns.THUMBNAIL, thumbnail);
-            values.put(Columns.IMAGE_SHAS, thumbnailSha);
-            transaction.update(Tables.IMAGE, values, "id=?", params);
+            transaction.update(Tables.IMAGE, values, "id=? AND " + REMOTE_FLAGS_CONDITION, params);
             transaction.commit();
-            return true;
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
-            return false;
+            mImageObserver.onDatabaseException(exception);
         }
     }
 
@@ -176,13 +232,13 @@ class ImageServiceProvider extends DatabaseServiceProvider implements ImagesClea
             return new ExportedImageId(id, imageId);
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mImageObserver.onDatabaseException(exception);
             return null;
         }
     }
 
     @Nullable
-    ImageInfo loadImage(@NonNull ImageId imageId) {
+    public ImageInfo loadImage(@NonNull ImageId imageId) {
         if (DEBUG) {
             Log.d(LOG_TAG, "loadImage: imageId=" + imageId);
         }
@@ -191,9 +247,10 @@ class ImageServiceProvider extends DatabaseServiceProvider implements ImagesClea
         // In some situations, we can have an image that was created as a copy of another copy.
         // The join on `origin2` is here to retrieve such copy.  With the fix made in copyImage(),
         // we should not have this situation very often but we must be ready for it.
-        try (DatabaseCursor cursor = mDatabase.rawQuery("SELECT img.uuid, img.flags, img.thumbnail, origin.flags AS origFlags,"
-                + " origin.thumbnail AS originThumbnail, origin.uuid AS originUuid, origin2.flags AS orig2Flags,"
-                + " origin2.thumbnail AS origin2Thumbnail, origin2.uuid AS origin2Uuid FROM image AS img"
+        try (DatabaseCursor cursor = mDatabase.rawQuery("SELECT img.uuid, img.flags, img.thumbnail, img.copiedFrom,"
+                + " origin.flags AS origFlags, origin.thumbnail AS originThumbnail, origin.uuid AS originUuid,"
+                + " origin2.flags AS orig2Flags, origin2.thumbnail AS origin2Thumbnail, origin2.uuid AS origin2Uuid"
+                + " FROM image AS img"
                 + " LEFT JOIN image AS origin ON img.copiedFrom = origin.id"
                 + " LEFT JOIN image AS origin2 ON origin.copiedFrom = origin2.id"
                 + " WHERE img.id=?", params)) {
@@ -203,25 +260,26 @@ class ImageServiceProvider extends DatabaseServiceProvider implements ImagesClea
 
             final UUID uuid = cursor.getUUID(0);
             final byte[] thumbnail = cursor.getBlob(2);
-            if (thumbnail != null) {
+            if (thumbnail != null || cursor.isNull(3)) {
+                // This is an original image (or a copy for which we have downloaded the thumbnail).
                 final ImageInfo.Status status = toImageStatus(cursor.isNull(1), cursor.getInt(1));
                 return new ImageInfo(uuid, status, thumbnail, null);
-            } else if (!cursor.isNull(6)) {
+            } else if (!cursor.isNull(7)) {
                 // This image is a copy of a copy.
-                final ImageInfo.Status originStatus = toImageStatus(cursor.isNull(6), cursor.getInt(6));
-                final byte[] copiedFrom = cursor.getBlob(7);
-                final UUID originUuid = cursor.getUUID(8);
+                final ImageInfo.Status originStatus = toImageStatus(false, cursor.getInt(7));
+                final byte[] copiedFrom = cursor.getBlob(8);
+                final UUID originUuid = cursor.getUUID(9);
 
                 return new ImageInfo(uuid, originStatus, copiedFrom, originUuid);
             } else {
-                final ImageInfo.Status originStatus = toImageStatus(cursor.isNull(3), cursor.getInt(3));
-                final byte[] copiedFrom = cursor.getBlob(4);
-                final UUID originUuid = cursor.getUUID(5);
+                final ImageInfo.Status originStatus = toImageStatus(cursor.isNull(4), cursor.getInt(4));
+                final byte[] copiedFrom = cursor.getBlob(5);
+                final UUID originUuid = cursor.getUUID(6);
 
                 return new ImageInfo(uuid, originStatus, copiedFrom, originUuid);
             }
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mImageObserver.onDatabaseException(exception);
             return null;
         }
 
@@ -244,7 +302,7 @@ class ImageServiceProvider extends DatabaseServiceProvider implements ImagesClea
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mImageObserver.onDatabaseException(exception);
         }
     }
 
@@ -261,7 +319,7 @@ class ImageServiceProvider extends DatabaseServiceProvider implements ImagesClea
             return count == null ? 0 : count;
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mImageObserver.onDatabaseException(exception);
             return 0;
         }
     }
@@ -287,7 +345,7 @@ class ImageServiceProvider extends DatabaseServiceProvider implements ImagesClea
             return null;
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mImageObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -328,7 +386,7 @@ class ImageServiceProvider extends DatabaseServiceProvider implements ImagesClea
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mImageObserver.onDatabaseException(exception);
         }
         if (uuid == null) {
             return null;
@@ -349,6 +407,12 @@ class ImageServiceProvider extends DatabaseServiceProvider implements ImagesClea
         return new DeleteImageInfo(uuid, count == 0 ? DeleteImageInfo.Status.DELETE_LOCAL : DeleteImageInfo.Status.DELETE_NONE);
     }
 
+    /**
+     * Remove a remote image from the database.  Images we own and local images are not removed.
+     *
+     * @param imageId the image id.
+     * @return the public image id when the image was removed and its cached files can be deleted or null.
+     */
     @Nullable
     UUID evictImage(@NonNull ImageId imageId) {
         if (DEBUG) {
@@ -364,14 +428,13 @@ class ImageServiceProvider extends DatabaseServiceProvider implements ImagesClea
                 }
             }
 
-            int count = transaction.delete(Tables.IMAGE, "id=? AND (flags=3 OR flags=5)", params);
+            int count = transaction.delete(Tables.IMAGE, "id=? AND (flags=3 OR flags=4 OR flags=5)", params);
             transaction.commit();
 
-            return count > 0 ? null : imagePublicId;
-
+            return count > 0 ? imagePublicId : null;
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mImageObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -394,13 +457,13 @@ class ImageServiceProvider extends DatabaseServiceProvider implements ImagesClea
             return result;
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mImageObserver.onDatabaseException(exception);
             return result;
         }
     }
 
     @NonNull
-    List<ImageId> listLocalImages() {
+    public List<ImageId> listLocalImages() {
         List<ImageId> result = new ArrayList<>();
         try (DatabaseCursor cursor = mDatabase.rawQuery("SELECT id, flags FROM image", null)) {
             while (cursor.moveToNext()) {
@@ -413,7 +476,7 @@ class ImageServiceProvider extends DatabaseServiceProvider implements ImagesClea
                 }
             }
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mImageObserver.onDatabaseException(exception);
         }
 
         return result;
@@ -441,9 +504,9 @@ class ImageServiceProvider extends DatabaseServiceProvider implements ImagesClea
             }
         }
 
-        int count = transaction.delete(Tables.IMAGE, "id=? AND (flags=3 OR flags=5)", params);
+        int count = transaction.delete(Tables.IMAGE, "id=? AND (flags=3 OR flags=4 OR flags=5)", params);
         if (count > 0 && imagePublicId != null) {
-            mService.notifyDeleted(imageId, imagePublicId);
+            mImageObserver.notifyDeleted(imageId, imagePublicId);
         }
     }
 
@@ -457,7 +520,7 @@ class ImageServiceProvider extends DatabaseServiceProvider implements ImagesClea
             return mDatabase.getPublicImageId(imageId);
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mImageObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -477,7 +540,7 @@ class ImageServiceProvider extends DatabaseServiceProvider implements ImagesClea
             return null;
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mImageObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -510,15 +573,15 @@ class ImageServiceProvider extends DatabaseServiceProvider implements ImagesClea
                 return ImageInfo.Status.OWNER;
             case 1:
                 return ImageInfo.Status.LOCALE;
-            case 2:
-            default:
-                return ImageInfo.Status.DELETED;
             case 3:
                 return ImageInfo.Status.REMOTE;
             case 4:
                 return ImageInfo.Status.MISSING;
             case 5:
                 return ImageInfo.Status.NEED_FETCH;
+            case 2:
+            default:
+                return ImageInfo.Status.DELETED;
         }
     }
 

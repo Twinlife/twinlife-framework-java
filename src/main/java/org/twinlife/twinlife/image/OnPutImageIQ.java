@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2020-2024 twinlife SA.
+ *  Copyright (c) 2020-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -48,7 +48,7 @@ class OnPutImageIQ extends BinaryPacketIQ {
 
         OnPutImageIQSerializer(UUID schemaId, int schemaVersion) {
 
-            super(schemaId, schemaVersion, OnGetImageIQ.class);
+            super(schemaId, schemaVersion, OnPutImageIQ.class);
         }
 
         @Override

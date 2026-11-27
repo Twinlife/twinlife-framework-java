@@ -18,6 +18,7 @@ import android.util.Pair;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import org.twinlife.twinlife.modules.CodedType;
 import org.twinlife.twinlife.util.StringUtils;
 
 import java.io.File;
@@ -271,7 +272,8 @@ public interface ConversationService extends BaseService<ConversationService.Ser
          *     <dd>Peer's app version doesn't support the descriptor.</dd>
          *
          *     <dt>{@link ErrorCode#EXPIRED EXPIRED}:</dt>
-         *     <dd>Couldn't reach the peer's device for a long period of time, so the push operation was dropped (see {@link org.twinlife.twinlife.conversation.ConversationServiceScheduler#EXPIRATION_DELAY EXPIRATION_DELAY})</dd>
+         *     <dd>Couldn't reach the peer's device for a long period of time, so the push operation was dropped
+         *     (see {@link org.twinlife.twinlife.conversation.ConversationServiceScheduler#EXPIRATION_DELAY EXPIRATION_DELAY})</dd>
          * </ul>
          *
          */
@@ -321,7 +323,7 @@ public interface ConversationService extends BaseService<ConversationService.Ser
 
     interface Descriptor {
 
-        enum Type {
+        enum Type implements CodedType {
             DESCRIPTOR,
             OBJECT_DESCRIPTOR,
             TRANSIENT_OBJECT_DESCRIPTOR,
@@ -336,7 +338,46 @@ public interface ConversationService extends BaseService<ConversationService.Ser
             CALL_DESCRIPTOR,
             CLEAR_DESCRIPTOR,
             POLL_DESCRIPTOR,
-            CONTACT_SHARE_DESCRIPTOR
+            CONTACT_SHARE_DESCRIPTOR;
+
+            @Override
+            public int getCode() {
+
+                // Use a fix mapping to make sure we don't rely on the Enum order.
+                switch (this) {
+                    case DESCRIPTOR:
+                        return 1;
+                    case OBJECT_DESCRIPTOR:
+                        return 2;
+                    case TRANSIENT_OBJECT_DESCRIPTOR:
+                        return 3;
+                    case FILE_DESCRIPTOR:
+                        return 4;
+                    case IMAGE_DESCRIPTOR:
+                        return 5;
+                    case AUDIO_DESCRIPTOR:
+                        return 6;
+                    case VIDEO_DESCRIPTOR:
+                        return 7;
+                    case NAMED_FILE_DESCRIPTOR:
+                        return 8;
+                    case INVITATION_DESCRIPTOR:
+                        return 9;
+                    case GEOLOCATION_DESCRIPTOR:
+                        return 10;
+                    case TWINCODE_DESCRIPTOR:
+                        return 11;
+                    case CALL_DESCRIPTOR:
+                        return 12;
+                    case CLEAR_DESCRIPTOR:
+                        return 13;
+                    case POLL_DESCRIPTOR:
+                        return 14;
+                    case CONTACT_SHARE_DESCRIPTOR:
+                        return 15;
+                }
+                return 0;
+            }
         }
 
         @NonNull
@@ -557,6 +598,8 @@ public interface ConversationService extends BaseService<ConversationService.Ser
     }
 
     interface PollDescriptor extends Descriptor {
+        int MAX_CHOICE = 10;
+
         class Choice implements Serializable, Comparable<Choice> {
             public final int position;
             @NonNull

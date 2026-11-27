@@ -45,7 +45,10 @@ class PollDescriptorImpl extends DescriptorImpl implements ConversationService.P
         String[] args = extract(content);
 
         mQuestion = extractString(args, 0, "");
-        int nbChoices = (int) extractLong(args, 1, 0);
+        // Don't trust the number of choices: it must be consistent with the content.
+        final long count = extractLong(args, 1, 0);
+        final int maxChoices = args == null ? 0 : Math.max(0, (args.length - 2) / 2);
+        final int nbChoices = (int) Math.max(0, Math.min(count, maxChoices));
         mChoices = new ArrayList<>(nbChoices);
 
         int currentIndex = 2;
@@ -67,7 +70,7 @@ class PollDescriptorImpl extends DescriptorImpl implements ConversationService.P
     }
 
     private final boolean mMultipleChoicesAllowed;
-    private boolean mCopyAllowed;
+    private final boolean mCopyAllowed;
     @NonNull
     private final String mQuestion;
     @NonNull
@@ -153,7 +156,7 @@ class PollDescriptorImpl extends DescriptorImpl implements ConversationService.P
     }
 
     @Override
-    int getFlags() {
+    protected int getFlags() {
         int flags = mCopyAllowed ? FLAG_COPY_ALLOWED : 0;
         flags |= mMultipleChoicesAllowed ? FLAG_MULTIPLE_CHOICES : 0;
         return flags;
@@ -161,14 +164,16 @@ class PollDescriptorImpl extends DescriptorImpl implements ConversationService.P
 
     @Override
     @Nullable
-    String serialize() {
-        StringBuilder result = new StringBuilder(mQuestion + FIELD_SEPARATOR + mChoices.size());
+    protected String serialize() {
+        final StringBuilder result = new StringBuilder();
+        appendString(result, mQuestion);
+        result.append(FIELD_SEPARATOR).append(mChoices.size());
 
         for (Choice choice : mChoices) {
             result.append(FIELD_SEPARATOR)
                     .append(choice.position)
-                    .append(FIELD_SEPARATOR)
-                    .append(choice.label);
+                    .append(FIELD_SEPARATOR);
+            appendString(result, choice.label);
         }
 
         return result.toString();

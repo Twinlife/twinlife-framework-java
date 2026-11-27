@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2022-2024 twinlife SA.
+ *  Copyright (c) 2022-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -61,24 +61,7 @@ class SubscribeFeatureIQ extends BinaryPacketIQ {
             super.serialize(serializerFactory, encoder, object);
 
             SubscribeFeatureIQ subscribeFeatureIQ = (SubscribeFeatureIQ) object;
-
-            switch (subscribeFeatureIQ.merchantId) {
-                case MERCHANT_GOOGLE:
-                    encoder.writeEnum(1);
-                    break;
-
-                case MERCHANT_EXTERNAL:
-                    encoder.writeEnum(2);
-                    break;
-
-                case MERCHANT_HUAWEI:
-                    // Nonsequential value to match values defined in the Kreds branch
-                    encoder.writeEnum(5);
-                    break;
-
-                default:
-                    throw new SerializerException();
-            }
+            encoder.writeEnum(subscribeFeatureIQ.merchantId.toInt());
             encoder.writeString(subscribeFeatureIQ.purchaseProductId);
             encoder.writeString(subscribeFeatureIQ.purchaseToken);
             encoder.writeString(subscribeFeatureIQ.purchaseOrderId);

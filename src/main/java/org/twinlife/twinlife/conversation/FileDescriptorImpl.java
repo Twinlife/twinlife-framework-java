@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2016-2025 twinlife SA.
+ *  Copyright (c) 2016-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -103,6 +103,9 @@ import java.util.UUID;
 class FileDescriptorImpl extends DescriptorImpl implements ConversationService.FileDescriptor {
     private static final String LOG_TAG = "FileObjectDescriptor...";
     private static final boolean DEBUG = false;
+
+    // Maximum length of a file extension (the extension is provided by the peer).
+    private static final int MAX_EXTENSION_LENGTH = 64;
 
     static final UUID FILE_DESCRIPTOR_SCHEMA_ID = UUID.fromString("e9341f60-0594-4877-b375-39bb3a836de4");
     static final int FILE_SCHEMA_VERSION_4 = 4;
@@ -249,7 +252,7 @@ class FileDescriptorImpl extends DescriptorImpl implements ConversationService.F
         }
 
         mPath = path;
-        mExtension = extension;
+        mExtension = checkExtension(extension);
         mLength = length;
         mEnd = end;
         mCopyAllowed = copyAllowed;
@@ -268,7 +271,7 @@ class FileDescriptorImpl extends DescriptorImpl implements ConversationService.F
 
         mLength = length;
         mEnd = 0;
-        mExtension = extension;
+        mExtension = checkExtension(extension);
         mCopyAllowed = copyAllowed;
         mHasThumbnail = hasThumbnail;
     }
@@ -423,10 +426,16 @@ class FileDescriptorImpl extends DescriptorImpl implements ConversationService.F
     @NonNull
     public String getPath() {
 
-        if (mPath != null) {
-            int pos = mPath.indexOf(Twinlife.CONVERSATIONS_DIR + "/");
+        final String localPath = mPath;
+        if (localPath != null) {
+            int pos = localPath.indexOf(Twinlife.CONVERSATIONS_DIR + "/");
             if (pos > 0) {
-                return mPath.substring(pos);
+                final String path = localPath.substring(pos);
+
+                // Ignore a path which could go outside of the conversations directory.
+                if (isSafePath(path)) {
+                    return path;
+                }
             }
         }
 
@@ -465,16 +474,20 @@ class FileDescriptorImpl extends DescriptorImpl implements ConversationService.F
     }
 
     @Override
-    long getValue() {
+    protected long getValue() {
 
         return mLength;
     }
 
     @Override
     @Nullable
-    String serialize() {
+    protected String serialize() {
 
-        return mEnd + FIELD_SEPARATOR + (mExtension == null ? "" : mExtension);
+        final StringBuilder sb = new StringBuilder();
+        sb.append(mEnd);
+        sb.append(FIELD_SEPARATOR);
+        appendString(sb, mExtension);
+        return sb.toString();
     }
 
     @Override
@@ -485,7 +498,7 @@ class FileDescriptorImpl extends DescriptorImpl implements ConversationService.F
     }
 
     @Override
-    int getFlags() {
+    protected int getFlags() {
 
         int flags = 0;
         if (mCopyAllowed) {
@@ -572,6 +585,51 @@ class FileDescriptorImpl extends DescriptorImpl implements ConversationService.F
         }
     }
 
+    /**
+     * Check the file extension before using it to build a file path.  The extension is provided by the peer
+     * and it must not contain a path separator: the file name `<sequenceId>.<extension>` must remain
+     * in the `conversations/<twincode>` directory.
+     *
+     * @param extension the file extension.
+     * @return the file extension or null if it is not valid.
+     */
+    @Nullable
+    static String checkExtension(@Nullable String extension) {
+
+        if (extension == null || extension.length() > MAX_EXTENSION_LENGTH) {
+            return null;
+        }
+
+        for (int i = 0; i < extension.length(); i++) {
+            final char c = extension.charAt(i);
+            if (c == '/' || c == '\\' || c < ' ' || c == 0x7f) {
+                return null;
+            }
+        }
+        return extension;
+    }
+
+    /**
+     * Check that the relative path does not contain a '.' or '..' component that could
+     * refer to a file outside of the conversations directory.
+     *
+     * @param path the relative path to check.
+     * @return true if the path can be used.
+     */
+    static boolean isSafePath(@NonNull String path) {
+
+        if (path.indexOf('\\') >= 0) {
+            return false;
+        }
+
+        for (String component : path.split("/")) {
+            if (".".equals(component) || "..".equals(component)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     //
     // Private Methods
     //
@@ -588,7 +646,7 @@ class FileDescriptorImpl extends DescriptorImpl implements ConversationService.F
         }
 
         mPath = path;
-        mExtension = extension;
+        mExtension = checkExtension(extension);
         mLength = length;
         mEnd = end;
         mCopyAllowed = copyAllowed;
@@ -606,7 +664,7 @@ class FileDescriptorImpl extends DescriptorImpl implements ConversationService.F
         }
 
         mPath = path;
-        mExtension = extension;
+        mExtension = checkExtension(extension);
         mLength = length;
         mEnd = end;
         mCopyAllowed = copyAllowed;

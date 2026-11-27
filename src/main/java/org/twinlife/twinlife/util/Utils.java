@@ -25,6 +25,7 @@ import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.FilenameFilter;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
 import java.nio.channels.Channels;
@@ -144,6 +145,43 @@ public class Utils {
         }
 
         return success && directory.delete();
+    }
+
+    private static final String[] ALLOWED_SUBDIRS = { "cache", "files/tmp" };
+
+    /**
+     * Check whether a file is allowed for the conversation file sharing.
+     * Both paths are canonicalized first so that '..' segments and the /data/data -> /data/user/0
+     * symlink cannot be used to bypass the check.
+     *
+     * @param file    the file designated by the incoming file:// URI (new File(uri.getPath())).
+     * @param dataDir the application private data directory (context.getApplicationInfo().dataDir).
+     * @return true if the file can be shared
+     */
+    public static boolean isAllowedSharedFile(@NonNull File file, @Nullable File dataDir) {
+
+        if (dataDir == null) {
+            return false;
+        }
+
+        final String canonicalPath;
+        final String canonicalDataDir;
+        try {
+            canonicalPath = file.getCanonicalPath();
+            canonicalDataDir = dataDir.getCanonicalPath();
+        } catch (IOException exception) {
+            // Cannot resolve the real path: reject to be safe.
+            return false;
+        }
+
+        for (String subdir : ALLOWED_SUBDIRS) {
+            final String allowed = canonicalDataDir + File.separator + subdir;
+            // Equal to the directory itself, or a trailing separator so "databases_backup" is not matched.
+            if (canonicalPath.equals(allowed) || canonicalPath.startsWith(allowed + File.separator)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static final int CHUNK_SIZE = 256 * 1024;

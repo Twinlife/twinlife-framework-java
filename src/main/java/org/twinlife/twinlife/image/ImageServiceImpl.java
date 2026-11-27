@@ -5,6 +5,7 @@
  *  Contributors:
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 package org.twinlife.twinlife.image;
@@ -25,6 +26,7 @@ import org.twinlife.twinlife.Connection;
 import org.twinlife.twinlife.BaseService;
 import org.twinlife.twinlife.BaseServiceImpl;
 import org.twinlife.twinlife.Consumer;
+import org.twinlife.twinlife.Decoder;
 import org.twinlife.twinlife.ErrorCode;
 import org.twinlife.twinlife.ExportedImageId;
 import org.twinlife.twinlife.ImageId;
@@ -56,7 +58,7 @@ import java.util.UUID;
 /**
  * Implementation of the ImageService.
  */
-public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserver> implements ImageService {
+public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserver> implements ImageService, ImageServiceProvider.Observer {
     private static final String LOG_TAG = "ImageServiceImpl";
     private static final boolean DEBUG = false;
 
@@ -89,6 +91,13 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
     // - if the value is too small (min is 1), sending the image will take more time.
     // 2 seems to give a good balance between the two.
     private static final int MAX_SEND_IMAGE_IQ = 2;
+
+    // Delay before retrying an upload after the server reported an error and maximum number of
+    // consecutive errors before giving up until the next sign in.
+    private static final long UPLOAD_RETRY_DELAY = 30 * 1000L;
+    private static final int MAX_UPLOAD_ERRORS = 3;
+
+    private static final long MAX_IMAGE_SIZE = 4 * 1024 * 1024; // 4Mb PNG/JPG file max
 
     static class PendingRequest {
 
@@ -224,7 +233,6 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
     private final File mRestoredCacheDir;
     @NonNull
     private final File mRestoredImagesDir;
-    private final long mMaxImageSize = 4 * 1024 * 1024; // 4Mb PNG/JPG file max
 
     private static final int MAX_ENTRIES = 1024;
     private static final int MAX_LARGE_ENTRIES = 4;
@@ -236,9 +244,13 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
     private final LruCache<ImageId, WeakReference<Bitmap>> mThumbnailCache = new LruCache<>(MAX_ENTRIES);
     @NonNull
     private final ImageTools mImageTools;
+    // Upload scheduling state protected by `this`.
+    @Nullable
     private JobService.Job mUploadJob;
     private int mUploadChunkSize;
     private boolean mCheckUpload;
+    private int mUploadErrorCount;
+    // Current upload protected by mPendingRequests.
     @Nullable
     private UploadImagePendingRequest mUploadRequest;
 
@@ -247,6 +259,9 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
 
         super(twinlifeImpl, connection);
 
+        if (Decoder.MAX_DATA_LENGTH < MAX_IMAGE_SIZE || Decoder.MAX_DATA_LENGTH < DEFAULT_CHUNK_SIZE) {
+            throw new IllegalArgumentException("");
+        }
         setServiceConfiguration(new ImageServiceConfiguration());
         mServiceProvider = new ImageServiceProvider(this, twinlifeImpl.getDatabaseService());
         mCacheDir = new File(twinlifeImpl.getCacheDir(), CACHE_NAME);
@@ -258,8 +273,8 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
         mCheckUpload = true;
 
         SerializerFactoryImpl serializerFactory = mTwinlifeImpl.getSerializerFactoryImpl();
-        serializerFactory.addSerializer(IQ_COPY_IMAGE_SERIALIZER);
-        serializerFactory.addSerializer(IQ_ON_COPY_IMAGE_SERIALIZER);
+        serializerFactory.addSerializer(IQ_CREATE_IMAGE_SERIALIZER);
+        serializerFactory.addSerializer(IQ_ON_CREATE_IMAGE_SERIALIZER);
         serializerFactory.addSerializer(IQ_GET_IMAGE_SERIALIZER);
         serializerFactory.addSerializer(IQ_ON_GET_IMAGE_SERIALIZER);
         serializerFactory.addSerializer(IQ_COPY_IMAGE_SERIALIZER);
@@ -314,11 +329,14 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
 
         super.onSignIn();
 
-        if (mCheckUpload) {
-            if (mUploadJob != null) {
-                mUploadJob.cancel();
+        synchronized (this) {
+            mUploadErrorCount = 0;
+            if (mCheckUpload) {
+                if (mUploadJob != null) {
+                    mUploadJob.cancel();
+                }
+                mUploadJob = mJobService.scheduleJob("uploadImages", this::backgroundUpload, JobService.Priority.UPDATE);
             }
-            mUploadJob = mJobService.scheduleJob("uploadImages", this::backgroundUpload, JobService.Priority.UPDATE);
         }
     }
 
@@ -362,7 +380,7 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
         }
 
         final ImageInfo info = mServiceProvider.loadImage(imageId);
-        if (info == null) {
+        if (info == null || info.imageId == null) {
             return null;
         }
 
@@ -370,7 +388,9 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
             // Look in the database if the image was already loaded.
             if (info.data != null) {
                 Bitmap image = BitmapFactory.decodeByteArray(info.data, 0, info.data.length);
-                mThumbnailCache.put(imageId, new WeakReference<>(image));
+                if (image != null) {
+                    mThumbnailCache.put(imageId, new WeakReference<>(image));
+                }
                 return image;
             }
         } else {
@@ -379,7 +399,7 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
                 return null;
             }
 
-            final File imagePath;
+            File imagePath;
             final UUID uuid = info.copiedImageId != null ? info.copiedImageId : info.imageId;
             if (info.status == ImageInfo.Status.LOCALE) {
                 imagePath = getLocalImagePath(uuid);
@@ -390,7 +410,7 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
                     if (!oldImagePath.exists()) {
                         return null;
                     }
-                    if (!mLocalImagesDir.exists() && mLocalImagesDir.mkdirs()) {
+                    if (!mLocalImagesDir.exists() && !mLocalImagesDir.mkdirs()) {
                         Logger.warn("image", "creation of " + mLocalImagesDir + " failed");
                     }
                     if (!oldImagePath.renameTo(imagePath)) {
@@ -400,6 +420,10 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
                 }
             } else {
                 imagePath = getCachedImagePath(uuid, kind);
+                // If the large image does not exist, try to look for the normal image size.
+                if (kind == Kind.LARGE && !imagePath.exists()) {
+                    imagePath = getCachedImagePath(uuid, Kind.NORMAL);
+                }
                 if (!imagePath.exists()) {
                     return null;
                 }
@@ -436,7 +460,7 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
     @Override
     public void getImageFromServer(@NonNull ImageId imageId, @NonNull ImageService.Kind kind, @NonNull Consumer<Bitmap> consumer) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "getImage: imageId=" + imageId + " kind=" + kind);
+            Log.d(LOG_TAG, "getImageFromServer: imageId=" + imageId + " kind=" + kind);
         }
 
         // Look at the cache first if the image was already loaded.
@@ -447,7 +471,7 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
         }
 
         final ImageInfo info = mServiceProvider.loadImage(imageId);
-        if (info == null) {
+        if (info == null || info.imageId == null) {
             consumer.onGet(ErrorCode.ITEM_NOT_FOUND, null);
             return;
         }
@@ -462,6 +486,12 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
                     return;
                 }
                 consumer.onGet(ErrorCode.NO_STORAGE_SPACE, null);
+                return;
+            }
+
+            // The server already told us that this image does not exist.
+            if (info.status == ImageInfo.Status.MISSING) {
+                consumer.onGet(ErrorCode.ITEM_NOT_FOUND, null);
                 return;
             }
 
@@ -483,7 +513,7 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
                         consumer.onGet(ErrorCode.ITEM_NOT_FOUND, null);
                         return;
                     }
-                    if (!mLocalImagesDir.exists() && mLocalImagesDir.mkdirs()) {
+                    if (!mLocalImagesDir.exists() && !mLocalImagesDir.mkdirs()) {
                         Logger.warn("image", "creation of " + mLocalImagesDir + " failed");
                     }
                     if (!oldImagePath.renameTo(imagePath)) {
@@ -549,36 +579,45 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
         return mServiceProvider.loadImage(imageId);
     }
 
+    /**
+     * Read the image data from the local image file or from the image cache.  This does not
+     * access the database.
+     *
+     * @param imageId the public image identifier.
+     * @return the image data or null if the image file is not available.
+     */
     @Nullable
-    public byte[] getLocalImageData(@NonNull ImageId imageId) {
-        final ImageInfo info = mServiceProvider.loadImage(imageId);
-        if (info == null) {
+    public byte[] readLocalImageData(@NonNull UUID imageId) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "readLocalImageData: imageId=" + imageId);
+        }
+
+        File path = getLocalImagePath(imageId);
+        if (!path.exists()) {
+            path = getCachedImagePath(imageId, Kind.NORMAL);
+            if (!path.exists()) {
+                return null;
+            }
+        }
+
+        try (FileInputStream input = new FileInputStream(path)) {
+            final byte[] data = new byte[(int) path.length()];
+            int offset = 0;
+            while (offset < data.length) {
+                final int count = input.read(data, offset, data.length - offset);
+                if (count <= 0) {
+                    break;
+                }
+                offset += count;
+            }
+            return offset == data.length ? data : Arrays.copyOf(data, offset);
+
+        } catch (IOException exception) {
+            if (Logger.ERROR) {
+                Logger.exception(LOG_TAG, exception, "Could not read image ", path);
+            }
             return null;
         }
-
-        File path = getLocalImagePath(info.imageId);
-        if (path.exists()) {
-            try (FileInputStream input = new FileInputStream(path)) {
-                byte[] data = new byte[(int) path.length()];
-                input.read(data);
-                return data;
-            } catch (IOException e) {
-                Log.e(LOG_TAG, "Could not read image " + path, e);
-            }
-        } else {
-            path = getCachedImagePath(info.imageId, Kind.NORMAL);
-            if (path.exists()) {
-                try (FileInputStream input = new FileInputStream(path)) {
-                    byte[] data = new byte[(int) path.length()];
-                    input.read(data);
-                    return data;
-                } catch (IOException e) {
-                    Log.e(LOG_TAG, "Could not read image " + path, e);
-                }
-            }
-        }
-
-        return null;
     }
 
     /**
@@ -605,7 +644,7 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
             boolean scaled = false;
             try {
                 scaled = mImageTools.copyImage(imagePath, normalFile, NORMAL_IMAGE_WIDTH, NORMAL_IMAGE_HEIGHT, false);
-                if (normalFile.length() > mMaxImageSize) {
+                if (normalFile.length() > MAX_IMAGE_SIZE) {
                     mTwinlifeImpl.assertion(ImageAssertPoint.COPY_IMAGE, AssertPoint.createLength(normalFile.length()));
 
                     Utils.deleteFile(LOG_TAG, normalFile);
@@ -617,11 +656,11 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
                 }
                 normalFile = null;
             }
-            if (scaled && normalFile != null && imagePath.length() < mMaxImageSize) {
+            if (scaled && normalFile != null && imagePath.length() < MAX_IMAGE_SIZE) {
                 try {
                     largeFile = getCachedImagePath(tempId.getExportedId(), Kind.LARGE);
                     mImageTools.copyImage(imagePath, largeFile, LARGE_IMAGE_WIDTH, LARGE_IMAGE_HEIGHT, false);
-                    if (largeFile.length() > mMaxImageSize) {
+                    if (largeFile.length() > MAX_IMAGE_SIZE) {
                         mTwinlifeImpl.assertion(ImageAssertPoint.COPY_IMAGE, AssertPoint.createLength(largeFile.length()));
 
                         Utils.deleteFile(LOG_TAG, largeFile);
@@ -660,10 +699,8 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
         byte[] thumbnailData = mImageTools.getImageData(thumbnail);
         byte[] thumbnailSha = computeSHA256(thumbnailData);
         if (thumbnailSha == null) {
-            // Delete the image file when the creation failed.
-            if (imagePath != null) {
-                Utils.deleteFile("image", imagePath);
-            }
+            // Delete the temporary image files when the creation failed.
+            deleteTemporaryFiles(normalFile, largeFile);
             consumer.onGet(ErrorCode.NO_STORAGE_SPACE, null);
             return;
         }
@@ -690,7 +727,7 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
     @Override
     public void createLocalImage(@Nullable File imagePath, @NonNull Bitmap thumbnail, @NonNull Consumer<ExportedImageId> consumer) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "createImage: imagePath=" + imagePath + " thumbnail=" + thumbnail);
+            Log.d(LOG_TAG, "createLocalImage: imagePath=" + imagePath + " thumbnail=" + thumbnail);
         }
 
         final byte[] thumbnailData = mImageTools.getImageData(thumbnail);
@@ -758,41 +795,45 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
         }
 
         if (mRestoredImagesDir.exists()) {
-            if (mLocalImagesDir.exists()) {
-                mLocalImagesDir.delete();
-            } else {
-                mLocalImagesDir.mkdirs();
+            // The current local images are replaced by the restored ones: the directory must be
+            // removed with its content, File.delete() does nothing on a non-empty directory.
+            if (mLocalImagesDir.exists() && !Utils.deleteDirectory(mLocalImagesDir)) {
+                Log.e(LOG_TAG, "Could not delete " + mLocalImagesDir);
+                return ErrorCode.NO_STORAGE_SPACE;
             }
-            boolean moved = mRestoredImagesDir.renameTo(mLocalImagesDir);
-
-            if (!moved) {
+            final File parentDir = mLocalImagesDir.getParentFile();
+            if (parentDir != null && !parentDir.exists() && !parentDir.mkdirs()) {
+                Log.e(LOG_TAG, "Could not create " + parentDir);
+                return ErrorCode.NO_STORAGE_SPACE;
+            }
+            if (!mRestoredImagesDir.renameTo(mLocalImagesDir)) {
                 Log.e(LOG_TAG, "Could not move " + mRestoredImagesDir + " to " + mLocalImagesDir);
                 return ErrorCode.NO_STORAGE_SPACE;
             }
         }
 
-        File[] restoredImages = mRestoredCacheDir.listFiles();
-
+        final File[] restoredImages = mRestoredCacheDir.listFiles();
         if (restoredImages == null || restoredImages.length == 0) {
             if (DEBUG) {
                 Log.d(LOG_TAG, "No restored images in cache directory");
             }
+            Utils.deleteFile(LOG_TAG, mRestoredCacheDir);
             return ErrorCode.SUCCESS;
         }
 
+        if (!mCacheDir.exists() && !mCacheDir.mkdirs()) {
+            Log.e(LOG_TAG, "Could not create " + mCacheDir);
+            return ErrorCode.NO_STORAGE_SPACE;
+        }
         for (File file : restoredImages) {
-            mCacheDir.mkdirs();
-
-            File dest = new File(mCacheDir, file.getName());
-            if (dest.exists()) {
-                dest.delete();
-            }
-            boolean moved = file.renameTo(dest);
-            if (!moved) {
+            final File dest = new File(mCacheDir, file.getName());
+            Utils.deleteFile(LOG_TAG, dest);
+            if (!file.renameTo(dest)) {
                 Log.e(LOG_TAG, "Could not move " + file + " to " + dest);
                 return ErrorCode.NO_STORAGE_SPACE;
             }
         }
+        Utils.deleteFile(LOG_TAG, mRestoredCacheDir);
 
         return ErrorCode.SUCCESS;
     }
@@ -814,22 +855,22 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
 
         // We must know the original image Id (it can be different than imageId).
         final ImageInfo image = mServiceProvider.loadImage(exportedImageId);
-        if (image == null) {
+        if (image == null || image.imageId == null) {
             consumer.onGet(ErrorCode.ITEM_NOT_FOUND, null);
             return;
         }
 
         // This is a local image and the server does not know it, create an image with the bitmap.
         if (image.status == ImageInfo.Status.LOCALE) {
-            byte[] thumbnailSha = computeSHA256(image.data);
-            long requestId = newRequestId();
+            final byte[] thumbnailSha = image.data != null ? computeSHA256(image.data) : null;
             if (thumbnailSha == null) {
                 consumer.onGet(ErrorCode.NO_STORAGE_SPACE, null);
                 return;
             }
-            CreateImageIQ createImageIQ = new CreateImageIQ(IQ_CREATE_IMAGE_SERIALIZER, requestId, thumbnailSha, null, null, image.data);
+            final long requestId = newRequestId();
+            final CreateImageIQ createImageIQ = new CreateImageIQ(IQ_CREATE_IMAGE_SERIALIZER, requestId, thumbnailSha, null, null, image.data);
 
-            CreateImagePendingRequest request = new CreateImagePendingRequest(null, null, image.data,
+            final CreateImagePendingRequest request = new CreateImagePendingRequest(null, null, image.data,
                     thumbnailSha, null, null, 0, 0, consumer);
             synchronized (mPendingRequests) {
                 mPendingRequests.put(requestId, request);
@@ -955,7 +996,8 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
         return mServiceProvider.listLocalImages();
     }
 
-    void notifyDeleted(@NonNull ImageId exportedImageId, @NonNull UUID publicImageId) {
+    @Override
+    public void notifyDeleted(@NonNull ImageId exportedImageId, @NonNull UUID publicImageId) {
         if (DEBUG) {
             Log.d(LOG_TAG, "notifyDeleted imageId=" + exportedImageId + " publicImageId=" + publicImageId);
         }
@@ -969,58 +1011,72 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
         });
     }
 
-    private void uploadImage(@NonNull UploadInfo uploadInfo, @NonNull File file, @NonNull ImageService.Kind kind, long serverChunkSize) {
+    /**
+     * Upload the image file on the server.  The image is sent in chunks with at most MAX_SEND_IMAGE_IQ
+     * chunks in flight, the other chunks are queued and sent when a response is received (see onPutImage).
+     *
+     * @param uploadInfo the upload information.
+     * @param file the image file to upload.
+     * @param kind the image kind.
+     * @param serverChunkSize the chunk size proposed by the server.
+     * @return true if the upload was started.
+     */
+    private boolean uploadImage(@NonNull UploadInfo uploadInfo, @NonNull File file, @NonNull ImageService.Kind kind, int serverChunkSize) {
         if (DEBUG) {
             Log.d(LOG_TAG, "uploadImage: uploadInfo=" + uploadInfo + " file=" + file + " kind=" + kind + " serverChunkSize=" + serverChunkSize);
         }
 
-        ImageId imageId = new ImageId(uploadInfo.imageId);
-        try (FileInputStream fs = new FileInputStream(file)) {
-            long length = file.length();
+        final ImageId imageId = new ImageId(uploadInfo.imageId);
+        final long length = file.length();
+        if (length <= 0) {
+            // The file is empty or was removed: there is nothing to upload.
+            mServiceProvider.saveRemainUploadSize(imageId, kind, 0);
+            return false;
+        }
 
-            long remainSize = mServiceProvider.getUploadRemainSize(imageId, kind);
-
-            // Upload the image on the server.
-            long requestId = newRequestId();
-            UploadImagePendingRequest request = new UploadImagePendingRequest(imageId, kind, length);
-            synchronized (mPendingRequests) {
-                if (mUploadRequest != null) {
-                    return;
-                }
-                mPendingRequests.put(requestId, request);
-                mUploadRequest = request;
+        final long remainSize = mServiceProvider.getUploadRemainSize(imageId, kind);
+        final long requestId = newRequestId();
+        final UploadImagePendingRequest request = new UploadImagePendingRequest(imageId, kind, length);
+        synchronized (mPendingRequests) {
+            if (mUploadRequest != null) {
+                return true;
             }
+            mPendingRequests.put(requestId, request);
+            mUploadRequest = request;
+        }
 
+        try (FileInputStream fs = new FileInputStream(file)) {
             // Send the image in chunks, we don't wait for server to acknowledge the upload.
-            int chunkSize = computeChunkSize((int) length, (int) serverChunkSize);
+            final int chunkSize = computeChunkSize((int) length, serverChunkSize);
 
             long offset;
-            if (remainSize >= length) {
+            if (remainSize <= 0 || remainSize >= length) {
                 offset = 0;
             } else {
                 offset = length - remainSize;
-                if (fs.skip(offset) != offset && Logger.ERROR) {
-                    Logger.error(LOG_TAG, "Skip failed at ", offset);
+                if (fs.skip(offset) != offset) {
+                    throw new IOException("skip failed at " + offset);
                 }
             }
 
+            boolean sent = false;
             while (offset < length) {
                 int size = (int) (length - offset);
                 if (size > chunkSize) {
                     size = chunkSize;
                 }
-                byte[] data = new byte[size];
-                int ret = fs.read(data, 0, size);
+                final byte[] data = new byte[size];
+                final int ret = fs.read(data, 0, size);
                 if (ret <= 0) {
                     break;
                 }
-                PutImageIQ iq = new PutImageIQ(IQ_PUT_IMAGE_SERIALIZER, requestId, uploadInfo.imagePublicId, kind, data, 0, offset, ret, length);
+                final PutImageIQ iq = new PutImageIQ(IQ_PUT_IMAGE_SERIALIZER, requestId, uploadInfo.imagePublicId, kind, data, 0, offset, ret, length);
                 if (DEBUG) {
                     Log.d(LOG_TAG, "uploadImage: imageId=" + uploadInfo.imagePublicId + " file=" + file + " kind=" + kind + " iq=" + iq);
                 }
-                boolean queued;
+                final boolean queued;
                 synchronized (mPendingRequests) {
-                    queued = request.sendCount > MAX_SEND_IMAGE_IQ;
+                    queued = request.sendCount >= MAX_SEND_IMAGE_IQ;
                     if (queued) {
                         request.queue.add(iq);
                     } else {
@@ -1030,12 +1086,27 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
                 if (!queued) {
                     sendDataPacket(iq, DEFAULT_REQUEST_TIMEOUT);
                 }
+                sent = true;
                 offset += ret;
             }
+            if (!sent) {
+                throw new IOException("cannot read " + file);
+            }
+            return true;
+
         } catch (Exception ex) {
             if (Logger.ERROR) {
                 Logger.exception(LOG_TAG, ex, "Exception while uploading image: ", ex.getMessage());
             }
+
+            // Release the upload so that it can be retried later.
+            synchronized (mPendingRequests) {
+                mPendingRequests.remove(requestId);
+                if (mUploadRequest == request) {
+                    mUploadRequest = null;
+                }
+            }
+            return false;
         }
     }
 
@@ -1055,45 +1126,36 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
 
         receivedIQ(iq.getRequestId());
 
-        OnCreateImageIQ onCreateImageIQ = (OnCreateImageIQ) iq;
-        long requestId = onCreateImageIQ.getRequestId();
+        final OnCreateImageIQ onCreateImageIQ = (OnCreateImageIQ) iq;
+        final long requestId = onCreateImageIQ.getRequestId();
 
         // Get the pending request or terminate.
-        CreateImagePendingRequest request;
+        final PendingRequest pendingRequest;
         synchronized (mPendingRequests) {
-            request = (CreateImagePendingRequest) mPendingRequests.remove(requestId);
+            pendingRequest = mPendingRequests.remove(requestId);
         }
-        if (request == null) {
+        if (!(pendingRequest instanceof CreateImagePendingRequest)) {
             return;
         }
 
-        ExportedImageId imageId = mServiceProvider.createImage(onCreateImageIQ.imageId, false, request.thumbnailData,
+        final CreateImagePendingRequest request = (CreateImagePendingRequest) pendingRequest;
+        final ExportedImageId imageId = mServiceProvider.createImage(onCreateImageIQ.imageId, false, request.thumbnailData,
                 request.imageShas, request.total1Length, request.total2Length);
         if (imageId == null) {
-            // Delete the image file when the creation failed.
-            if (request.imagePath != null) {
-                Utils.deleteFile("image", request.imagePath);
-            }
+            // Delete the temporary image files when the creation failed.
+            deleteTemporaryFiles(request.imagePath, request.imageLargePath);
             request.consumer.onGet(ErrorCode.NO_STORAGE_SPACE, null);
             return;
         }
 
-        // Save the large image to the cache.
+        // Save the normal and large images to the cache.
         boolean needUpload = false;
         if (request.imagePath != null) {
-            File imagePath = getCachedImagePath(imageId.getExportedId(), Kind.NORMAL);
-            if (!request.imagePath.renameTo(imagePath)) {
-                Utils.copyFile(request.imagePath, imagePath);
-            }
-
+            moveTemporaryFile(request.imagePath, getCachedImagePath(imageId.getExportedId(), Kind.NORMAL));
             needUpload = true;
         }
         if (request.imageLargePath != null) {
-            File imagePath = getCachedImagePath(imageId.getExportedId(), Kind.LARGE);
-            if (!request.imageLargePath.renameTo(imagePath)) {
-                Utils.copyFile(request.imageLargePath, imagePath);
-            }
-
+            moveTemporaryFile(request.imageLargePath, getCachedImagePath(imageId.getExportedId(), Kind.LARGE));
             needUpload = true;
         }
 
@@ -1112,7 +1174,7 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
      *
      * @param iq the get-image response.
      */
-    private void onGetImage(BinaryPacketIQ iq) {
+    private void onGetImage(@NonNull BinaryPacketIQ iq) {
         if (DEBUG) {
             Log.d(LOG_TAG, "onGetImage: iq=" + iq);
         }
@@ -1123,64 +1185,62 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
 
         receivedIQ(iq.getRequestId());
 
-        OnGetImageIQ onGetImageIQ = (OnGetImageIQ) iq;
-        long requestId = onGetImageIQ.getRequestId();
+        final OnGetImageIQ onGetImageIQ = (OnGetImageIQ) iq;
+        final long requestId = onGetImageIQ.getRequestId();
 
-        // Get the pending request or terminate.
-        GetImagePendingRequest request;
+        // We can receive the image in several chunks, the last one contains the image signature
+        // and the pending request is removed only when we get it.
+        final boolean lastChunk = onGetImageIQ.imageSha != null;
+        final GetImagePendingRequest request;
         synchronized (mPendingRequests) {
-            if (onGetImageIQ.imageSha != null) {
-                request = (GetImagePendingRequest) mPendingRequests.remove(requestId);
-            } else {
-                request = (GetImagePendingRequest) mPendingRequests.get(requestId);
-            }
-        }
-        if (request == null) {
-            return;
-        }
-
-        // Don't accept an image that is too big for us.
-        if (onGetImageIQ.totalSize > mMaxImageSize) {
-            request.dispatch(ErrorCode.NO_STORAGE_SPACE, null);
-            return;
-        }
-
-        // We can receive the image in several chunks, the last one contains the image signature.
-        byte[] imageData;
-        if (request.imageReceived == null && onGetImageIQ.imageSha != null) {
-            // Only one chunk.
-            imageData = onGetImageIQ.imageData;
-            byte[] sha256 = computeSHA256(imageData);
-            if (!Arrays.equals(sha256, onGetImageIQ.imageSha)) {
-                request.dispatch(ErrorCode.NO_STORAGE_SPACE, null);
+            final PendingRequest pendingRequest = lastChunk ? mPendingRequests.remove(requestId) : mPendingRequests.get(requestId);
+            if (!(pendingRequest instanceof GetImagePendingRequest)) {
                 return;
             }
-        } else /* if (request.kind == Kind.THUMBNAIL) */ {
+            request = (GetImagePendingRequest) pendingRequest;
+        }
 
+        // Don't accept an image that is too big for us and verify the chunk is within the image.
+        final long totalSize = onGetImageIQ.totalSize;
+        final byte[] chunk = onGetImageIQ.imageData;
+        if (totalSize <= 0 || totalSize > MAX_IMAGE_SIZE || onGetImageIQ.offset < 0 || onGetImageIQ.offset + chunk.length > totalSize) {
+            failGetImage(requestId, request, lastChunk, ErrorCode.NO_STORAGE_SPACE);
+            return;
+        }
+
+        final byte[] imageData;
+        if (request.imageReceived == null && lastChunk) {
+            // Only one chunk.
+            imageData = chunk;
+
+        } else {
             if (request.imageReceived == null) {
                 // We received the first chunk, allocate the data buffer.
                 try {
-                    request.imageReceived = new byte[(int) onGetImageIQ.totalSize];
+                    request.imageReceived = new byte[(int) totalSize];
 
                 } catch (OutOfMemoryError ex) {
-                    request.dispatch(ErrorCode.NO_STORAGE_SPACE, null);
+                    failGetImage(requestId, request, lastChunk, ErrorCode.NO_STORAGE_SPACE);
                     return;
                 }
+            } else if (request.imageReceived.length != totalSize) {
+                failGetImage(requestId, request, lastChunk, ErrorCode.NO_STORAGE_SPACE);
+                return;
             }
-            System.arraycopy(onGetImageIQ.imageData, 0, request.imageReceived, (int) onGetImageIQ.offset, onGetImageIQ.imageData.length);
-            if (onGetImageIQ.imageSha == null) {
+            System.arraycopy(chunk, 0, request.imageReceived, (int) onGetImageIQ.offset, chunk.length);
+            if (!lastChunk) {
                 // Restart timer for next chunk.
                 packetTimeout(requestId, DEFAULT_REQUEST_TIMEOUT, true);
                 return;
             }
-
-            // Check the image signature.
             imageData = request.imageReceived;
-            byte[] sha256 = computeSHA256(imageData);
-            if (!Arrays.equals(sha256, onGetImageIQ.imageSha)) {
-                request.dispatch(ErrorCode.NO_STORAGE_SPACE, null);
-                return;
-            }
+        }
+
+        // Check the image signature.
+        final byte[] sha256 = computeSHA256(imageData);
+        if (!Arrays.equals(sha256, onGetImageIQ.imageSha)) {
+            request.dispatch(ErrorCode.NO_STORAGE_SPACE, null);
+            return;
         }
 
         Bitmap image = null;
@@ -1236,18 +1296,19 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
 
         receivedIQ(iq.getRequestId());
 
-        OnCopyImageIQ onCopyImageIQ = (OnCopyImageIQ) iq;
-        long requestId = onCopyImageIQ.getRequestId();
+        final OnCopyImageIQ onCopyImageIQ = (OnCopyImageIQ) iq;
+        final long requestId = onCopyImageIQ.getRequestId();
 
         // Get the pending request or terminate.
-        CopyImagePendingRequest request;
+        final PendingRequest pendingRequest;
         synchronized (mPendingRequests) {
-            request = (CopyImagePendingRequest) mPendingRequests.remove(requestId);
+            pendingRequest = mPendingRequests.remove(requestId);
         }
-        if (request == null) {
+        if (!(pendingRequest instanceof CopyImagePendingRequest)) {
             return;
         }
 
+        final CopyImagePendingRequest request = (CopyImagePendingRequest) pendingRequest;
         final ExportedImageId copiedImageId = mServiceProvider.copyImage(onCopyImageIQ.imageId, request.imageId);
         request.consumer.onGet(copiedImageId != null ? ErrorCode.SUCCESS : ErrorCode.NO_STORAGE_SPACE, copiedImageId);
     }
@@ -1268,35 +1329,25 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
 
         receivedIQ(iq.getRequestId());
 
-        OnDeleteImageIQ onDeleteImageIQ = (OnDeleteImageIQ) iq;
-        long requestId = onDeleteImageIQ.getRequestId();
+        final OnDeleteImageIQ onDeleteImageIQ = (OnDeleteImageIQ) iq;
+        final long requestId = onDeleteImageIQ.getRequestId();
 
         // Get the pending request or terminate.
-        DeleteImagePendingRequest request;
+        final PendingRequest pendingRequest;
         synchronized (mPendingRequests) {
-            request = (DeleteImagePendingRequest) mPendingRequests.remove(requestId);
+            pendingRequest = mPendingRequests.remove(requestId);
         }
-        if (request == null) {
+        if (!(pendingRequest instanceof DeleteImagePendingRequest)) {
             return;
         }
 
-        // Remove from the database.
-        DeleteImageInfo info = mServiceProvider.deleteImage(request.imageId, false);
-        if (info != null && info.status == DeleteImageInfo.Status.DELETE_LOCAL_REMOTE) {
-            removeCachedImagePath(request.imagePublicId);
-        }
-
-        // Cleanup the cache.
-        mThumbnailCache.remove(request.imageId);
-        mImageCache.remove(request.imageId);
-
-        request.consumer.onGet(ErrorCode.SUCCESS, request.imageId);
+        deleteLocalImage((DeleteImagePendingRequest) pendingRequest);
     }
 
     /**
-     * Response received after delete-image operation.
+     * Response received after put-image operation (upload of an image chunk).
      *
-     * @param iq the delete-image response.
+     * @param iq the put-image response.
      */
     private void onPutImage(@NonNull BinaryPacketIQ iq) {
         if (DEBUG) {
@@ -1309,82 +1360,126 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
 
         receivedIQ(iq.getRequestId());
 
-        OnPutImageIQ onPutImageIQ = (OnPutImageIQ) iq;
-        long requestId = onPutImageIQ.getRequestId();
+        final OnPutImageIQ onPutImageIQ = (OnPutImageIQ) iq;
+        final long requestId = onPutImageIQ.getRequestId();
+        final boolean incomplete = onPutImageIQ.status == OnPutImageIQ.Status.INCOMPLETE;
 
-        // Get the pending request or terminate.
-        UploadImagePendingRequest request;
+        // Get the pending request or terminate: the request is identified by its id so that a late
+        // response for an aborted upload does not alter the current upload.
+        final UploadImagePendingRequest request;
         PutImageIQ nextIQ = null;
+        boolean inFlight = false;
+        boolean aborted = false;
         synchronized (mPendingRequests) {
-            if (onPutImageIQ.status != OnPutImageIQ.Status.INCOMPLETE) {
-                request = (UploadImagePendingRequest) mPendingRequests.remove(requestId);
-                mUploadRequest = null;
+            final PendingRequest pendingRequest = mPendingRequests.get(requestId);
+            if (!(pendingRequest instanceof UploadImagePendingRequest)) {
+                return;
+            }
+            request = (UploadImagePendingRequest) pendingRequest;
+            if (!incomplete) {
+                mPendingRequests.remove(requestId);
+            } else if (!request.queue.isEmpty()) {
+                // Send the next chunk: the number of chunks in flight does not change.
+                nextIQ = request.queue.remove(0);
             } else {
-                request = mUploadRequest;
-                if (request != null) {
-                    if (request.sendCount <= MAX_SEND_IMAGE_IQ && !request.queue.isEmpty()) {
-                        nextIQ = request.queue.remove(0);
-                    } else {
-                        request.sendCount--;
-                    }
+                request.sendCount--;
+                inFlight = request.sendCount > 0;
+                if (!inFlight) {
+                    // Every chunk was acknowledged but the server did not report the completion.
+                    aborted = true;
+                    mPendingRequests.remove(requestId);
                 }
             }
-        }
-        if (request == null) {
-            return;
+            if ((!incomplete || aborted) && mUploadRequest == request) {
+                mUploadRequest = null;
+            }
         }
 
         // Record what remains for the upload so that we can recover a partial upload.
-        if (onPutImageIQ.status == OnPutImageIQ.Status.ERROR) {
+        if (onPutImageIQ.status == OnPutImageIQ.Status.ERROR || aborted) {
             mServiceProvider.saveRemainUploadSize(request.imageId, request.kind, request.length);
         } else {
             mServiceProvider.saveRemainUploadSize(request.imageId, request.kind, request.length - onPutImageIQ.offset);
         }
+
         if (nextIQ != null) {
             sendDataPacket(nextIQ, DEFAULT_REQUEST_TIMEOUT);
-        } else if (onPutImageIQ.status != OnPutImageIQ.Status.INCOMPLETE) {
+
+        } else if (inFlight) {
+            // Restart the timer for the chunks still in flight (receivedIQ() has removed it).
+            packetTimeout(requestId, DEFAULT_REQUEST_TIMEOUT, true);
+
+        } else if (onPutImageIQ.status == OnPutImageIQ.Status.COMPLETE) {
+            synchronized (this) {
+                mUploadErrorCount = 0;
+            }
             backgroundUpload();
+
+        } else {
+            scheduleUploadRetry();
         }
     }
 
     //
-    // Implement RepositoryService interface
+    // Override BaseServiceImpl methods
     //
 
     @Override
     protected void onErrorPacket(@NonNull BinaryErrorPacketIQ iq) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "onError: iq=" + iq);
+            Log.d(LOG_TAG, "onErrorPacket: iq=" + iq);
         }
 
         receivedIQ(iq.getRequestId());
 
-        PendingRequest request;
+        final PendingRequest request;
+        final boolean uploadFailed;
         synchronized (mPendingRequests) {
             request = mPendingRequests.remove(iq.getRequestId());
             if (request == null) {
                 return;
             }
-            if (request == mUploadRequest) {
+            uploadFailed = request == mUploadRequest;
+            if (uploadFailed) {
                 mUploadRequest = null;
             }
         }
 
+        final ErrorCode errorCode = iq.getErrorCode();
         if (request instanceof GetImagePendingRequest) {
-            GetImagePendingRequest imagePendingRequest = (GetImagePendingRequest)request;
-            imagePendingRequest.dispatch(iq.getErrorCode(), null);
+            final GetImagePendingRequest imagePendingRequest = (GetImagePendingRequest) request;
+            if (errorCode == ErrorCode.ITEM_NOT_FOUND) {
+                // Remember that the server does not have this image to avoid asking it again.
+                mServiceProvider.setRemoteImageStatus(imagePendingRequest.imageId, ImageInfo.Status.MISSING);
+            }
+            imagePendingRequest.dispatch(errorCode, null);
 
         } else if (request instanceof CreateImagePendingRequest) {
-            ((CreateImagePendingRequest) request).consumer.onGet(iq.getErrorCode(), null);
+            final CreateImagePendingRequest createPendingRequest = (CreateImagePendingRequest) request;
+            deleteTemporaryFiles(createPendingRequest.imagePath, createPendingRequest.imageLargePath);
+            createPendingRequest.consumer.onGet(errorCode, null);
 
         } else if (request instanceof CopyImagePendingRequest) {
-            ((CopyImagePendingRequest) request).consumer.onGet(iq.getErrorCode(), null);
+            ((CopyImagePendingRequest) request).consumer.onGet(errorCode, null);
 
         } else if (request instanceof DeleteImagePendingRequest) {
-            ((DeleteImagePendingRequest) request).consumer.onGet(iq.getErrorCode(), null);
+            final DeleteImagePendingRequest deletePendingRequest = (DeleteImagePendingRequest) request;
+            if (errorCode == ErrorCode.ITEM_NOT_FOUND) {
+                // The server does not know the image: remove it locally as if it was deleted.
+                deleteLocalImage(deletePendingRequest);
+            } else {
+                deletePendingRequest.consumer.onGet(errorCode, null);
+            }
 
+        } else if (uploadFailed && errorCode != ErrorCode.TWINLIFE_OFFLINE) {
+            // The upload is retried when we are connected again, otherwise retry later.
+            scheduleUploadRetry();
         }
     }
+
+    //
+    // Private Methods
+    //
 
     @Nullable
     UploadInfo getNextUpload() {
@@ -1392,40 +1487,164 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
         return mServiceProvider.getNextUpload();
     }
 
+    /**
+     * Remove the image from the database and the local caches after the server deleted it or
+     * reported it does not exist.
+     *
+     * @param request the delete pending request.
+     */
+    private void deleteLocalImage(@NonNull DeleteImagePendingRequest request) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "deleteLocalImage: request=" + request.imageId);
+        }
+
+        // Remove from the database.
+        final DeleteImageInfo info = mServiceProvider.deleteImage(request.imageId, false);
+        if (info != null && info.status == DeleteImageInfo.Status.DELETE_LOCAL_REMOTE) {
+            removeCachedImagePath(request.imagePublicId);
+        }
+
+        // Cleanup the cache.
+        mThumbnailCache.remove(request.imageId);
+        mImageCache.remove(request.imageId);
+
+        request.consumer.onGet(ErrorCode.SUCCESS, request.imageId);
+    }
+
+    /**
+     * Upload the next image that must be sent to the server.  Only one image is uploaded at a time,
+     * the next upload is started when the current one completes (see onPutImage).
+     */
     private void backgroundUpload() {
         if (DEBUG) {
             Log.d(LOG_TAG, "backgroundUpload");
         }
 
-        final UploadInfo info = getNextUpload();
+        final int chunkSize;
         synchronized (this) {
             mUploadJob = null;
+            chunkSize = mUploadChunkSize;
+        }
 
-            mCheckUpload = info != null;
+        long lastImageId = 0;
+        while (true) {
+            final UploadInfo info = getNextUpload();
+            synchronized (this) {
+                mCheckUpload = info != null;
+            }
             if (info == null) {
                 return;
             }
-            if (mUploadRequest != null) {
+            synchronized (mPendingRequests) {
+                if (mUploadRequest != null) {
+                    return;
+                }
+            }
+
+            // Protect against an image that cannot be fixed in the database and would loop forever.
+            if (info.imageId == lastImageId) {
                 return;
             }
+            lastImageId = info.imageId;
+
+            if (info.remainNormalImage > 0) {
+                final File imagePath = getCachedImagePath(info.imagePublicId, Kind.NORMAL);
+                if (imagePath.exists()) {
+                    if (uploadImage(info, imagePath, Kind.NORMAL, chunkSize)) {
+                        return;
+                    }
+                } else {
+                    mServiceProvider.saveRemainUploadSize(new ImageId(info.imageId), Kind.NORMAL, 0);
+                }
+            }
+
+            if (info.remainLargeImage > 0) {
+                final File imagePath = getCachedImagePath(info.imagePublicId, Kind.LARGE);
+                if (imagePath.exists()) {
+                    if (uploadImage(info, imagePath, Kind.LARGE, chunkSize)) {
+                        return;
+                    }
+                } else {
+                    mServiceProvider.saveRemainUploadSize(new ImageId(info.imageId), Kind.LARGE, 0);
+                }
+            }
+
+            // Nothing could be uploaded for this image, look at the next one.
+        }
+    }
+
+    /**
+     * Schedule a new upload attempt after the server reported an error.  After several consecutive
+     * errors, the upload is retried only at the next sign in.
+     */
+    private void scheduleUploadRetry() {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "scheduleUploadRetry");
         }
 
-        if (info.remainNormalImage > 0) {
-            File imagePath = getCachedImagePath(info.imagePublicId, Kind.NORMAL);
-            if (imagePath.exists()) {
-                uploadImage(info, imagePath, Kind.NORMAL, mUploadChunkSize);
-            } else {
-                mServiceProvider.saveRemainUploadSize(new ImageId(info.imageId), Kind.NORMAL, 0);
+        synchronized (this) {
+            mUploadErrorCount++;
+            if (mUploadErrorCount > MAX_UPLOAD_ERRORS) {
+                return;
             }
+            if (mUploadJob != null) {
+                mUploadJob.cancel();
+            }
+            mUploadJob = mJobService.scheduleAfter("uploadImages", this::backgroundUpload,
+                    System.currentTimeMillis() + UPLOAD_RETRY_DELAY, JobService.Priority.UPDATE);
+        }
+    }
+
+    /**
+     * Report a download error to the consumers and remove the pending request if it is still registered.
+     *
+     * @param requestId the request id.
+     * @param request the pending request.
+     * @param removed true if the pending request was already removed.
+     * @param errorCode the error to report.
+     */
+    private void failGetImage(long requestId, @NonNull GetImagePendingRequest request, boolean removed, @NonNull ErrorCode errorCode) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "failGetImage: requestId=" + requestId + " errorCode=" + errorCode);
         }
 
-        if (info.remainLargeImage > 0) {
-            File imagePath = getCachedImagePath(info.imagePublicId, Kind.LARGE);
-            if (imagePath.exists()) {
-                uploadImage(info, imagePath, Kind.LARGE, mUploadChunkSize);
-            } else {
-                mServiceProvider.saveRemainUploadSize(new ImageId(info.imageId), Kind.LARGE, 0);
+        if (!removed) {
+            synchronized (mPendingRequests) {
+                mPendingRequests.remove(requestId);
             }
+        }
+        request.dispatch(errorCode, null);
+    }
+
+    /**
+     * Move a temporary image file to its final location in the cache (copy and delete when the rename fails).
+     *
+     * @param source the temporary file.
+     * @param destination the destination file.
+     */
+    private static void moveTemporaryFile(@NonNull File source, @NonNull File destination) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "moveTemporaryFile: source=" + source + " destination=" + destination);
+        }
+
+        if (!source.renameTo(destination)) {
+            if (Utils.copyFile(source, destination) != ErrorCode.SUCCESS && Logger.ERROR) {
+                Logger.error(LOG_TAG, "Cannot copy ", source, " to ", destination);
+            }
+            Utils.deleteFile(LOG_TAG, source);
+        }
+    }
+
+    private static void deleteTemporaryFiles(@Nullable File normalFile, @Nullable File largeFile) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "deleteTemporaryFiles: normalFile=" + normalFile + " largeFile=" + largeFile);
+        }
+
+        if (normalFile != null) {
+            Utils.deleteFile(LOG_TAG, normalFile);
+        }
+        if (largeFile != null) {
+            Utils.deleteFile(LOG_TAG, largeFile);
         }
     }
 
@@ -1506,11 +1725,14 @@ public class ImageServiceImpl extends BaseServiceImpl<BaseService.ServiceObserve
     // Be conservative and use a default < 64K.
     private static final int DEFAULT_CHUNK_SIZE = 32768;
 
-    private int computeChunkSize(int total, int serverChunkSize) {
+    private static int computeChunkSize(int total, int serverChunkSize) {
 
         // Todo: look at the session to choose a specific chunk for this device/network connection.
         if (serverChunkSize <= 0) {
             serverChunkSize = DEFAULT_CHUNK_SIZE;
+        }
+        if (total <= 0) {
+            return serverChunkSize;
         }
 
         int defaultChunkCount = (total + serverChunkSize - 1) / serverChunkSize;

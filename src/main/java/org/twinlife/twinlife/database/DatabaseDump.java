@@ -102,7 +102,7 @@ public class DatabaseDump {
                     long twin = cursor.getLong(5);
                     long twout = cursor.getLong(6);
                     long pwout = cursor.getLong(7);
-                    Log.d(LOG_TAG, "" + id + " id=" + uuid + " s=" + schemaId + " " + name + " o=" + owner + " in=" + twin
+                    Log.d(LOG_TAG, id + " id=" + uuid + " s=" + schemaId + " " + name + " o=" + owner + " in=" + twin
                             + " out=" + twout + " peer=" + pwout);
                 }
             } catch (DatabaseException exception) {

@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2020-2024 twinlife SA.
+ *  Copyright (c) 2020-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -19,6 +19,7 @@ import org.twinlife.twinlife.Encoder;
 import org.twinlife.twinlife.Serializer;
 import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.SerializerFactory;
+import org.twinlife.twinlife.Twincode;
 import org.twinlife.twinlife.util.BinaryPacketIQ;
 
 import java.util.ArrayList;
@@ -80,7 +81,7 @@ public class OnRefreshTwincodeIQ extends BinaryPacketIQ {
             if (onRefreshTwincodeIQ.deleteTwincodeList == null) {
                 encoder.writeInt(0);
             } else {
-                encoder.writeInt(onRefreshTwincodeIQ.deleteTwincodeList.size());
+                encoder.writeLength(onRefreshTwincodeIQ.deleteTwincodeList.size(), Twincode.MAX_REFRESH_TWINCODES);
                 for (UUID twincodeId : onRefreshTwincodeIQ.deleteTwincodeList) {
                     encoder.writeUUID(twincodeId);
                 }
@@ -89,7 +90,7 @@ public class OnRefreshTwincodeIQ extends BinaryPacketIQ {
             if (onRefreshTwincodeIQ.updateTwincodeList == null) {
                 encoder.writeInt(0);
             } else {
-                encoder.writeInt(onRefreshTwincodeIQ.updateTwincodeList.size());
+                encoder.writeLength(onRefreshTwincodeIQ.updateTwincodeList.size(), Twincode.MAX_REFRESH_TWINCODES);
                 for (RefreshTwincodeInfo twincode : onRefreshTwincodeIQ.updateTwincodeList) {
                     encoder.writeUUID(twincode.twincodeOutboundId);
                     serialize(encoder, twincode.attributes);
@@ -108,7 +109,7 @@ public class OnRefreshTwincodeIQ extends BinaryPacketIQ {
             long timestamp = decoder.readLong();
 
             List<UUID> deleteTwincodeList = null;
-            int deleteCount = decoder.readInt();
+            int deleteCount = decoder.readLength(Twincode.MAX_REFRESH_TWINCODES);
             if (deleteCount > 0) {
                 deleteTwincodeList = new ArrayList<>();
                 for (int i = 0; i < deleteCount; i++) {
@@ -117,7 +118,7 @@ public class OnRefreshTwincodeIQ extends BinaryPacketIQ {
             }
 
             List<RefreshTwincodeInfo> updateTwincodeList = null;
-            int updateCount = decoder.readInt();
+            int updateCount = decoder.readLength(Twincode.MAX_REFRESH_TWINCODES);
             if (updateCount > 0) {
                 updateTwincodeList = new ArrayList<>(updateCount);
                 for (int i = 0; i < updateCount; i++) {

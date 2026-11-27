@@ -1,9 +1,10 @@
 /*
- *  Copyright (c) 2022-2025 twinlife SA.
+ *  Copyright (c) 2022-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 package org.twinlife.twinlife;
@@ -17,6 +18,7 @@ import androidx.annotation.Nullable;
 import net.sqlcipher.Cursor;
 import net.sqlcipher.SQLException;
 import net.sqlcipher.database.SQLiteDatabase;
+import net.sqlcipher.database.SQLiteDatabaseCorruptException;
 import net.sqlcipher.database.SQLiteFullException;
 import net.sqlcipher.database.SQLiteDiskIOException;
 
@@ -37,6 +39,15 @@ public class AndroidDatabase implements Database {
     public String getPath() {
 
         return mDatabase.getPath();
+    }
+
+    @Override
+    public void close() {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "close");
+        }
+
+        mDatabase.close();
     }
 
     @Override
@@ -242,21 +253,13 @@ public class AndroidDatabase implements Database {
     static void raiseException(@NonNull SQLException exception) throws DatabaseException {
 
         if (exception instanceof SQLiteFullException) {
-            throw new DatabaseException(exception) {
-                @Override
-                public boolean isDatabaseFull() {
-                    return true;
-                }
-            };
+            throw new DatabaseException(exception, ErrorCode.NO_STORAGE_SPACE);
         } else if (exception instanceof SQLiteDiskIOException) {
-            throw new DatabaseException(exception) {
-                @Override
-                public boolean isDiskError() {
-                    return true;
-                }
-            };
+            throw new DatabaseException(exception, ErrorCode.DATABASE_ERROR);
+        } else if (exception instanceof SQLiteDatabaseCorruptException) {
+            throw new DatabaseException(exception, ErrorCode.DATABASE_CORRUPTION);
         } else {
-            throw new DatabaseException(exception);
+            throw new DatabaseException(exception, ErrorCode.DATABASE_ERROR);
         }
     }
 }

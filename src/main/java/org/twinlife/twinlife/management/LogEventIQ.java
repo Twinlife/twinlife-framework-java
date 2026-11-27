@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2021-2024 twinlife SA.
+ *  Copyright (c) 2021-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -70,18 +70,10 @@ class LogEventIQ extends BinaryPacketIQ {
             for (ManagementServiceImpl.Event event : logEventIQ.eventList) {
                 encoder.writeString(event.eventId);
                 encoder.writeLong(event.timestamp);
-                if (event.key != null && event.value != null) {
-                    encoder.writeInt(1);
-                    encoder.writeString(event.key);
-                    encoder.writeString(event.value);
-                } else if (event.attributes != null) {
-                    encoder.writeInt(event.attributes.size());
-                    for (Map.Entry<String, String> item : event.attributes.entrySet()) {
-                        encoder.writeString(item.getKey());
-                        encoder.writeString(item.getValue());
-                    }
-                } else {
-                    encoder.writeInt(0);
+                encoder.writeInt(event.attributes.size());
+                for (Map.Entry<String, String> item : event.attributes.entrySet()) {
+                    encoder.writeString(item.getKey());
+                    encoder.writeString(item.getValue());
                 }
             }
         }

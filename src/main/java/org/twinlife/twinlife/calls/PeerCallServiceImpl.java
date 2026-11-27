@@ -458,10 +458,10 @@ public class PeerCallServiceImpl extends BaseServiceImpl<PeerCallService.Service
 
         boolean audio = (offer & SessionInitiateIQ.OFFER_AUDIO) != 0;
         boolean video = (offer & SessionInitiateIQ.OFFER_VIDEO) != 0;
-        boolean videoBell = (offer & SessionInitiateIQ.OFFER_VIDEO_BELL) != 0;
         boolean data = (offer & SessionInitiateIQ.OFFER_DATA) != 0;
         boolean transfer = (offer & SessionInitiateIQ.OFFER_TRANSFER) != 0;
-        Offer result = new Offer(audio, video, videoBell, data, transfer);
+        boolean transferTakeCall = transfer && (offer & SessionInitiateIQ.OFFER_TRANSFER_TAKE_CALL) != 0;
+        Offer result = new Offer(audio, video, data, transfer, transferTakeCall);
         result.group = (offer & SessionInitiateIQ.OFFER_GROUP_CALL) != 0;
         result.version = version;
         return result;
@@ -484,14 +484,14 @@ public class PeerCallServiceImpl extends BaseServiceImpl<PeerCallService.Service
         if (offer.data) {
             offerValue |= SessionInitiateIQ.OFFER_DATA;
         }
-        if (offer.videoBell) {
-            offerValue |= SessionInitiateIQ.OFFER_VIDEO_BELL;
-        }
         if (offer.group) {
             offerValue |= SessionInitiateIQ.OFFER_GROUP_CALL;
         }
         if(offer.transfer) {
             offerValue |= SessionInitiateIQ.OFFER_TRANSFER;
+            if (offer.transferTakeCall) {
+                offerValue |= SessionInitiateIQ.OFFER_TRANSFER_TAKE_CALL;
+            }
         }
         if (sdp.isCompressed()) {
             offerValue |= SessionInitiateIQ.OFFER_COMPRESSED;

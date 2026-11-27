@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2021-2025 twinlife SA.
+ *  Copyright (c) 2021-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -96,6 +96,11 @@ class ValidateConfigurationIQ extends BinaryPacketIQ {
 
                 case WAKEUP_ALARM:
                     encoder.writeInt(3);
+                    break;
+
+                default:
+                    // Unknown state: report it as background.
+                    encoder.writeInt(1);
                     break;
             }
             encoder.writeOptionalUUID(validateConfigurationIQ.environmentId);

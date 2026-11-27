@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2018-2023 twinlife SA.
+ *  Copyright (c) 2018-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -241,12 +241,12 @@ class VideoDescriptorImpl extends FileDescriptorImpl implements ConversationServ
         mHeight = (int) extractLong(args, 1, 0);
         mDuration = (int) extractLong(args, 2, 0);
         mEnd = extractLong(args, 3, 0);
-        mExtension = extractString(args, 4, null);
+        mExtension = checkExtension(extractString(args, 4, null));
     }
 
     @Override
     @Nullable
-    String serialize() {
+    protected String serialize() {
 
         return mWidth + FIELD_SEPARATOR + mHeight + FIELD_SEPARATOR
                 + mDuration + FIELD_SEPARATOR + super.serialize();

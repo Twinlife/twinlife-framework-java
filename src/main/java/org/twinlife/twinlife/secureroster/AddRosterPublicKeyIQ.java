@@ -105,8 +105,6 @@ class AddRosterPublicKeyIQ extends SecureRosterIQ {
         if (BuildConfig.ENABLE_DUMP) {
             super.appendTo(stringBuilder);
 
-            stringBuilder.append(" rosterId=");
-            stringBuilder.append(rosterId);
             stringBuilder.append(" newKeyId=");
             stringBuilder.append(newKeyId);
         }

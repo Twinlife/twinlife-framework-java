@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2019-2025 twinlife SA.
+ *  Copyright (c) 2019-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -121,9 +121,9 @@ public interface JobService {
     /**
      * Prepare to start a foreground service triggered by a notification with the given priority.
      *
-     * @param priority the firebase message priority.
-     * @param originalPriority the original firebase message priority.
-     * @param sentTime the time when the firebase message was sent.
+     * @param priority the message priority (or < 0 if this is a local request).
+     * @param originalPriority the original message priority.
+     * @param sentTime the time when the message was sent (or the request was created).
      * @param finish the work to execute after the foreground service delay expires.
      * @param delay the maximum delay in milliseconds for the execution of the foreground service.
      * @return the job instance that will be called when the foreground service must be terminated.

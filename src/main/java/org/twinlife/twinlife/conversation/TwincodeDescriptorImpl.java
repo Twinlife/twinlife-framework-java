@@ -251,14 +251,14 @@ class TwincodeDescriptorImpl extends DescriptorImpl implements ConversationServi
     }
 
     @Override
-    int getFlags() {
+    protected int getFlags() {
 
         return mCopyAllowed ? FLAG_COPY_ALLOWED : 0;
     }
 
     @Override
     @Nullable
-    String serialize() {
+    protected String serialize() {
 
         if (mPublicKey != null) {
             return mSchemaId + FIELD_SEPARATOR + mTwincodeId + FIELD_SEPARATOR + mPublicKey;

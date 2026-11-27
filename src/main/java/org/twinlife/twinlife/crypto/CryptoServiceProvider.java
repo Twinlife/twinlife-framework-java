@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2024 twinlife SA.
+ *  Copyright (c) 2024-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -18,6 +18,7 @@ import org.twinlife.twinlife.ErrorCode;
 import org.twinlife.twinlife.CryptoService;
 import org.twinlife.twinlife.DatabaseCursor;
 import org.twinlife.twinlife.DatabaseException;
+import org.twinlife.twinlife.DatabaseService;
 import org.twinlife.twinlife.DatabaseTable;
 import org.twinlife.twinlife.ImageId;
 import org.twinlife.twinlife.SessionKeyPair;
@@ -35,7 +36,7 @@ import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.UUID;
 
-class CryptoServiceProvider extends DatabaseServiceProvider {
+public class CryptoServiceProvider extends DatabaseServiceProvider {
     private static final String LOG_TAG = "CryptoServiceProv...";
     private static final boolean DEBUG = false;
 
@@ -104,8 +105,8 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
 
     private final SecureRandom mRandom;
 
-    CryptoServiceProvider(@NonNull CryptoServiceImpl service,
-                          @NonNull DatabaseServiceImpl database) {
+    public CryptoServiceProvider(@NonNull DatabaseService.Observer service,
+                                 @NonNull DatabaseService database) {
         super(service, database, TWINCODE_KEYS_CREATE_TABLE, DatabaseTable.TABLE_TWINCODE_KEYS);
         if (DEBUG) {
             Log.d(LOG_TAG, "CryptoServiceProvider: service=" + service);
@@ -191,7 +192,7 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
                     signingKey, encryptionKey, 0, 0, null);
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -225,13 +226,13 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
                     signingKey, encryptionKey, 0, 0, null);
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
             return null;
         }
     }
 
     @Nullable
-    RawKeyInfo loadRawTwincodeKey(@NonNull TwincodeOutbound twincodeOutbound) {
+    public RawKeyInfo loadRawTwincodeKey(@NonNull TwincodeOutbound twincodeOutbound) {
         if (DEBUG) {
             Log.d(LOG_TAG, "loadRawTwincodeKey: twincodeOutbound=" + twincodeOutbound);
         }
@@ -252,7 +253,7 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
             return new RawKeyInfo(modificationDate, modificationDate, signingKey, encryptionKey, flags);
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -380,7 +381,7 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
                         signingKey, encryptionKey, nonceSequence, keyIndex, useSecret);
 
             } catch (DatabaseException exception) {
-                mService.onDatabaseException(exception);
+                mObserver.onDatabaseException(exception);
                 return null;
             }
             if (useSequenceCount == 0 && !createSecret) {
@@ -444,7 +445,7 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
                 }
 
             } catch (Exception exception) {
-                mService.onDatabaseException(exception);
+                mObserver.onDatabaseException(exception);
                 return null;
             }
         }
@@ -524,7 +525,7 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
                             nonceSequence, secret, keyIndex, peerSecret1, peerSecret2);
 
                 } catch (DatabaseException exception) {
-                    mService.onDatabaseException(exception);
+                    mObserver.onDatabaseException(exception);
                     return null;
                 }
 
@@ -543,7 +544,7 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
                     }
 
                 } catch (Exception exception) {
-                    mService.onDatabaseException(exception);
+                    mObserver.onDatabaseException(exception);
                 }
             } else {
                 final String[] params = { Long.toString(id) };
@@ -568,7 +569,7 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
                             encryptionKey, nonceSequence, mRandom);
 
                 } catch (DatabaseException exception) {
-                    mService.onDatabaseException(exception);
+                    mObserver.onDatabaseException(exception);
                     return null;
 
                 } catch (SecurityException exception) {
@@ -588,7 +589,7 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
                     }
 
                 } catch (Exception exception) {
-                    mService.onDatabaseException(exception);
+                    mObserver.onDatabaseException(exception);
                 }
             }
         }
@@ -636,7 +637,7 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
                 }
 
             } catch (Exception exception) {
-                mService.onDatabaseException(exception);
+                mObserver.onDatabaseException(exception);
                 return ErrorCode.DATABASE_ERROR;
             }
         }
@@ -676,7 +677,7 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
             return null;
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -723,7 +724,7 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
             return null;
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -747,7 +748,7 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
             return new ImageInfo(uuid, null, sha, null);
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -809,7 +810,7 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
             }
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
         }
     }
 
@@ -848,7 +849,7 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
                         twincodeOutbound.getId(), " twincode flags ", twincodeOutbound.getFlags(), " with peer ", peerTwincodeOutbound.getId());
             }
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mObserver.onDatabaseException(exception);
         }
     }
 
@@ -913,7 +914,7 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
             return result;
 
         } catch (Exception exception) {
-            return mService.onDatabaseException(exception);
+            return mObserver.onDatabaseException(exception);
         }
     }
 
@@ -932,7 +933,7 @@ class CryptoServiceProvider extends DatabaseServiceProvider {
             transaction.commit();
             return ErrorCode.SUCCESS;
         } catch (Exception e) {
-            return mService.onDatabaseException(e);
+            return mObserver.onDatabaseException(e);
         }
     }
 }

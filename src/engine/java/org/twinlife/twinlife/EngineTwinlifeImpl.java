@@ -5,6 +5,7 @@
  *  Contributors:
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 package org.twinlife.twinlife;
@@ -14,6 +15,7 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.database.Cursor;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import android.util.Log;
 import android.database.sqlite.SQLiteOpenHelper;
 
@@ -318,6 +320,11 @@ public class EngineTwinlifeImpl extends TwinlifeImpl implements Runnable {
 
     public boolean snapshotDatabase(@NonNull String snapshotPath) {
         return false;
+    }
+
+    @Nullable
+    public Database openDatabaseSnapshot(@NonNull String snapshotPath) {
+        return null;
     }
 
     public void deleteDatabaseForMigration() {

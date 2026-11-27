@@ -5,6 +5,7 @@
  *  Contributors:
  *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 package org.twinlife.twinlife.repository;
@@ -19,6 +20,7 @@ import android.util.Pair;
 
 import org.twinlife.twinlife.AssertPoint;
 import org.twinlife.twinlife.BaseService;
+import org.twinlife.twinlife.ConversationService;
 import org.twinlife.twinlife.ErrorCode;
 import org.twinlife.twinlife.BaseServiceImpl;
 import org.twinlife.twinlife.BuildConfig;
@@ -26,7 +28,9 @@ import org.twinlife.twinlife.DatabaseCursor;
 import org.twinlife.twinlife.DatabaseException;
 import org.twinlife.twinlife.DatabaseIdentifier;
 import org.twinlife.twinlife.DatabaseObject;
+import org.twinlife.twinlife.DatabaseService;
 import org.twinlife.twinlife.Filter;
+import org.twinlife.twinlife.RepositoryContent;
 import org.twinlife.twinlife.RepositoryObject;
 import org.twinlife.twinlife.RepositoryObjectFactory;
 import org.twinlife.twinlife.RepositoryService;
@@ -44,16 +48,25 @@ import org.twinlife.twinlife.database.QueryBuilder;
 import org.twinlife.twinlife.database.RepositoryObjectLoader;
 import org.twinlife.twinlife.database.Tables;
 import org.twinlife.twinlife.database.Transaction;
+import org.twinlife.twinlife.datatype.ArrayData;
+import org.twinlife.twinlife.datatype.Data;
+import org.twinlife.twinlife.util.BinaryCompactDecoder;
 import org.twinlife.twinlife.util.BinaryCompactEncoder;
 import org.twinlife.twinlife.util.BinaryDecoder;
 import org.twinlife.twinlife.util.BinaryEncoder;
 import org.twinlife.twinlife.util.EventMonitor;
 import org.twinlife.twinlife.util.Logger;
+import org.twinlife.twinlife.util.Result;
+import org.twinlife.twinlife.util.SerializerFactoryImpl;
 import org.twinlife.twinlife.util.Utils;
+import org.xmlpull.v1.XmlPullParser;
+import org.xmlpull.v1.XmlPullParserException;
+import org.xmlpull.v1.XmlPullParserFactory;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
+import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -100,16 +113,59 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
     private static final String REPOSITORY_CREATE_INDEX = "CREATE INDEX IF NOT EXISTS idx_repository_owner ON repository (owner)";
 
     /**
+     * repository content table:
+     * id INTEGER: local database identifier (primary key)
+     * subject INTEGER NOT NULL: the repository object that owns this content
+     * creationDate INTEGER NOT NULL: object creation date
+     * type INTEGER NOT NULL: the content type
+     * descriptor INTEGER: the optional descriptor key associated with the content
+     * modificationDate INTEGER: object modification date
+     * expirationDate INTEGER: the optional expiration date
+     * flags INTEGER: various control flags on the object
+     * content BLOB NOT NULL: the object content
+     * Note:
+     * - id, subject, creationDate, type, descriptor are readonly.
+     */
+    private static final String REPOSITORY_CONTENT_CREATE_TABLE =
+            "CREATE TABLE IF NOT EXISTS repositoryContent (id INTEGER PRIMARY KEY,"
+                    + " subject INTEGER NOT NULL, creationDate INTEGER NOT NULL, type INTEGER NOT NULL,"
+                    + " descriptor INTEGER, modificationDate INTEGER, expirationDate INTEGER,"
+                    + " flags INTEGER, content BLOB NOT NULL"
+                    + ")";
+    /**
+     * Index used for owner search with WHERE r.subject=?
+     */
+    private static final String REPOSITORY_CONTENT_CREATE_INDEX = "CREATE INDEX IF NOT EXISTS idx_repository_subject ON repositoryContent (subject)";
+
+    /**
      * Table from V7 to V19:
      * "CREATE TABLE IF NOT EXISTS repositoryObject (uuid TEXT PRIMARY KEY NOT NULL, key TEXT,
      *  schemaId TEXT, content BLOB, stats BLOB);";
      */
 
+    /**
+     * The observer notified by the repository service provider.  It also gives the helpers
+     * that the provider needs and which don't depend on the database.
+     */
+    public interface Observer extends DatabaseService.Observer {
+
+        /**
+         * The repository object loaded from the database is not valid.
+         *
+         * @param object the invalid repository object.
+         */
+        void notifyInvalid(@NonNull RepositoryObject object);
+
+        @NonNull
+        SerializerFactoryImpl getSerializerFactoryImpl();
+    }
+
     @NonNull
-    private final RepositoryServiceImpl mService;
+    private final Observer mRepositoryObserver;
     @NonNull
     private final RepositoryObjectFactoryImpl<RepositoryObject>[] mFactories;
     private final Map<UUID, RepositoryObjectFactoryImpl<RepositoryObject>> mFactoryMap;
+    private final XmlPullParser mParser;
     private boolean mMigration;
 
     //
@@ -117,18 +173,31 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
     //
 
     @SuppressWarnings("unchecked")
-    RepositoryServiceProvider(@NonNull RepositoryServiceImpl service,
-                              @NonNull DatabaseServiceImpl database,
-                              @NonNull RepositoryObjectFactory<?>[] factories) {
-        super(service, database, REPOSITORY_CREATE_TABLE, DatabaseTable.TABLE_REPOSITORY_OBJECT);
+    public RepositoryServiceProvider(@NonNull Observer observer,
+                                     @NonNull DatabaseServiceImpl database,
+                                     @NonNull RepositoryObjectFactory<?>[] factories) {
+        super(observer, database, REPOSITORY_CREATE_TABLE, DatabaseTable.TABLE_REPOSITORY_OBJECT);
         if (DEBUG) {
-            Log.d(LOG_TAG, "RepositoryServiceProvider: service=" + service);
+            Log.d(LOG_TAG, "RepositoryServiceProvider: observer=" + observer);
         }
 
-        mService = service;
+        mRepositoryObserver = observer;
         mFactories = new RepositoryObjectFactoryImpl[factories.length];
         mFactoryMap = new HashMap<>();
         mMigration = false;
+
+        XmlPullParser parser = null;
+        try {
+            XmlPullParserFactory factory = XmlPullParserFactory.newInstance();
+            factory.setNamespaceAware(true);
+            parser = factory.newPullParser();
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true);
+        } catch (Exception exception) {
+            if (Logger.ERROR) {
+                Logger.exception(LOG_TAG, exception, "start", exception.getMessage());
+            }
+        }
+        mParser = parser;
         for (int i = 0; i < factories.length; i++) {
             RepositoryObjectFactory<RepositoryObject> factory = (RepositoryObjectFactory<RepositoryObject>) factories[i];
             mFactories[i] = new RepositoryObjectFactoryImpl<>(database, this, factory);
@@ -144,6 +213,8 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
 
         super.onCreate(transaction);
         transaction.createSchema(REPOSITORY_CREATE_INDEX);
+        transaction.createSchema(REPOSITORY_CONTENT_CREATE_TABLE);
+        transaction.createSchema(REPOSITORY_CONTENT_CREATE_INDEX);
     }
 
     @Override
@@ -171,6 +242,8 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
 
         super.onUpgrade(transaction, oldVersion, newVersion);
         transaction.createSchema(REPOSITORY_CREATE_INDEX);
+        transaction.createSchema(REPOSITORY_CONTENT_CREATE_TABLE);
+        transaction.createSchema(REPOSITORY_CONTENT_CREATE_INDEX);
         if (oldVersion < 20 && transaction.hasTable("repositoryObject")) {
             upgrade20(transaction);
         }
@@ -245,7 +318,7 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
      * @return all the objects stored in the DB.
      */
     @NonNull
-    List<RepositoryObject> loadRepositoryObjects(@NonNull List<UUID> supportedSchemaIds) {
+    public List<RepositoryObject> loadRepositoryObjects(@NonNull List<UUID> supportedSchemaIds) {
         if (DEBUG) {
             Log.d(LOG_TAG, "loadRepositoryObjects");
         }
@@ -273,7 +346,7 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
     @Nullable
     RepositoryObject loadObject(long dbId, @Nullable UUID objectId, @NonNull RepositoryObjectFactoryImpl<RepositoryObject> factory) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "loadObject: objectId=" + objectId);
+            Log.d(LOG_TAG, "loadObject: dbId=" + dbId + " objectId=" + objectId + " factory=" + factory);
         }
 
         if (objectId != null) {
@@ -329,7 +402,7 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
             }
         } catch (DatabaseException exception) {
             Log.e(LOG_TAG, "Database exception", exception);
-            mService.onDatabaseException(exception);
+            mRepositoryObserver.onDatabaseException(exception);
         }
 
         return null;
@@ -388,7 +461,7 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
             }
         } catch (DatabaseException exception) {
             Log.e(LOG_TAG, "Database exception", exception);
-            mService.onDatabaseException(exception);
+            mRepositoryObserver.onDatabaseException(exception);
         }
         if (DEBUG) {
             Log.d(LOG_TAG, "listObjects found " + result.size() + " objects for schema " + schemaId);
@@ -453,7 +526,7 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
                 }
             }
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mRepositoryObserver.onDatabaseException(exception);
         }
         return result.size() == 1 ? result.get(0) : null;
     }
@@ -470,16 +543,17 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
 
         } catch (Exception exception) {
             // An exception can be raised when the account is deleted (database is closed and removed).
-            mService.onDatabaseException(exception);
+            mRepositoryObserver.onDatabaseException(exception);
             return false;
         }
     }
 
     /**
-     * Load the object stats for every object of the given schema.
+     * Load the object stats for every object of the given schema.  Objects which have no stats yet
+     * are returned with empty stats so that the caller sees every object of the schema.
      *
      * @param schemaId the schema id.
-     * @return the map of objects with only their stats.
+     * @return the map of objects with only their stats and the flags of the peer twincode.
      */
     @NonNull
     Map<DatabaseIdentifier, Pair<ObjectStatImpl, Integer>> loadStats(@NonNull UUID schemaId) {
@@ -495,16 +569,18 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
                     + " WHERE r.schemaId=?", new String[]{schemaId.toString()})) {
                 while (cursor.moveToNext()) {
                     final long databaseId = cursor.getLong(0);
-                    final ObjectStatImpl stat = extractObjectStatImpl(databaseId, cursor.getBlob(1));
-
-                    if (stat != null) {
-                        final int peerTwincodeFlags = cursor.getInt(2);
-                        final DatabaseIdentifier objectId = new DatabaseIdentifier(factory, databaseId);
-                        result.put(objectId, new Pair<>(stat, peerTwincodeFlags));
+                    ObjectStatImpl stat = extractObjectStatImpl(databaseId, cursor.getBlob(1));
+                    if (stat == null) {
+                        stat = new ObjectStatImpl(databaseId);
                     }
+                    stat.setObjectSchemaId(schemaId);
+
+                    final int peerTwincodeFlags = cursor.isNull(2) ? 0 : cursor.getInt(2);
+                    final DatabaseIdentifier objectId = new DatabaseIdentifier(factory, databaseId);
+                    result.put(objectId, new Pair<>(stat, peerTwincodeFlags));
                 }
             } catch (DatabaseException exception) {
-                mService.onDatabaseException(exception);
+                mRepositoryObserver.onDatabaseException(exception);
             }
         }
         return result;
@@ -536,14 +612,22 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
                 result = stat;
             }
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mRepositoryObserver.onDatabaseException(exception);
         }
         return result;
     }
 
-    @Nullable
-    RepositoryObject createObject(@NonNull UUID objectId, @NonNull RepositoryObjectFactoryImpl<?> factory,
-                                  @NonNull RepositoryService.Initializer initializer) {
+    /**
+     * Create and insert a new repository object in the database.
+     *
+     * @param objectId the object uuid.
+     * @param factory the factory for the creation of the object instance.
+     * @param initializer the initializer called to setup the object before it is stored.
+     * @return the error code and the object instance when the creation succeeded.
+     */
+    @NonNull
+    Pair<ErrorCode, RepositoryObject> createObject(@NonNull UUID objectId, @NonNull RepositoryObjectFactoryImpl<?> factory,
+                                                   @NonNull RepositoryService.Initializer initializer) {
         if (DEBUG) {
             Log.d(LOG_TAG, "createObject: objectId=" + objectId);
         }
@@ -558,11 +642,10 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
             internalInsertObject(transaction, object, now, now,null);
             transaction.commit();
             mDatabase.putCache(object);
-            return object;
+            return new Pair<>(ErrorCode.SUCCESS, object);
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
-            return null;
+            return new Pair<>(mRepositoryObserver.onDatabaseException(exception), null);
         }
     }
 
@@ -586,7 +669,8 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
 
             long id = databaseId != null ? databaseId : transaction.allocateId(DatabaseTable.TABLE_REPOSITORY_OBJECT);
             DatabaseIdentifier identifier = new DatabaseIdentifier(factory, id);
-            RepositoryObject object = factory.importObject(transaction, identifier, objectId, objectKey, now, attributes);
+            // Use the same creation date for the instance and the database row.
+            RepositoryObject object = factory.importObject(transaction, identifier, objectId, objectKey, creationDate, attributes);
             if (object != null) {
                 internalInsertObject(transaction, object, creationDate, now, null);
                 transaction.commit();
@@ -595,7 +679,7 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
             return object;
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mRepositoryObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -615,11 +699,21 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
             mDatabase.evictCacheWithSchemaId(schemaId);
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mRepositoryObserver.onDatabaseException(exception);
         }
     }
 
-    void updateObject(@NonNull RepositoryObject object, long modificationDate) {
+    /**
+     * Save the repository object in the database.  The twincode and owner references are
+     * written from the object instance: a reference which is now null is cleared in the database
+     * (ex: the peer twincode is dropped when a contact is unbound).
+     *
+     * @param object the repository object to save.
+     * @param modificationDate the new modification date.
+     * @return SUCCESS or the database error.
+     */
+    @NonNull
+    ErrorCode updateObject(@NonNull RepositoryObject object, long modificationDate) {
         if (DEBUG) {
             Log.d(LOG_TAG, "updateObject: object=" + object + " modificationDate=" + modificationDate);
         }
@@ -633,18 +727,26 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
             TwincodeInbound twincodeInbound = object.getTwincodeInbound();
             if (twincodeInbound != null) {
                 values.put(Columns.TWINCODE_INBOUND, twincodeInbound.getDatabaseId().getId());
+            } else {
+                values.putNull(Columns.TWINCODE_INBOUND);
             }
             TwincodeOutbound twincodeOutbound = object.getTwincodeOutbound();
             if (twincodeOutbound != null) {
                 values.put(Columns.TWINCODE_OUTBOUND, twincodeOutbound.getDatabaseId().getId());
+            } else {
+                values.putNull(Columns.TWINCODE_OUTBOUND);
             }
             TwincodeOutbound peerTwincodeOutbound = object.getPeerTwincodeOutbound();
             if (peerTwincodeOutbound != null) {
                 values.put(Columns.PEER_TWINCODE_OUTBOUND, peerTwincodeOutbound.getDatabaseId().getId());
+            } else {
+                values.putNull(Columns.PEER_TWINCODE_OUTBOUND);
             }
             RepositoryObject owner = object.getOwner();
             if (owner != null) {
                 values.put(Columns.OWNER, owner.getDatabaseId().getId());
+            } else {
+                values.putNull(Columns.OWNER);
             }
             List<BaseService.AttributeNameValue> otherAttributes = object.getAttributes(false);
             byte[] data = BinaryCompactEncoder.serialize(otherAttributes);
@@ -652,9 +754,10 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
 
             transaction.updateWithId(Tables.REPOSITORY, values, object.getDatabaseId().getId());
             transaction.commit();
+            return ErrorCode.SUCCESS;
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            return mRepositoryObserver.onDatabaseException(exception);
         }
     }
 
@@ -679,7 +782,7 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
             return ErrorCode.SUCCESS;
 
         } catch (Exception exception) {
-            return mService.onDatabaseException(exception);
+            return mRepositoryObserver.onDatabaseException(exception);
         }
     }
 
@@ -694,7 +797,7 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mRepositoryObserver.onDatabaseException(exception);
         }
     }
 
@@ -710,29 +813,249 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mRepositoryObserver.onDatabaseException(exception);
         }
     }
 
     /**
      * Delete the repository object under a transaction.
-     * We also trigger the deletion of its notifications.
+     * We also trigger the deletion of its conversations and notifications.
      *
      * @param object the repository object to delete.
+     * @return SUCCESS or the database error.
      */
-    void deleteObject(@NonNull RepositoryObject object) {
+    @NonNull
+    ErrorCode deleteObject(@NonNull RepositoryObject object) {
         if (DEBUG) {
             Log.d(LOG_TAG, "deleteObject: object=" + object);
         }
 
         try (Transaction transaction = newTransaction()) {
-            transaction.deleteConversations(object.getDatabaseId().getId(), null);
+            final long id = object.getDatabaseId().getId();
+            transaction.deleteConversations(id, null);
+            transaction.delete(Tables.REPOSITORY_CONTENT, "subject=?", new Object[] { id });
             transaction.deleteObject(object);
             transaction.commit();
+            return ErrorCode.SUCCESS;
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            return mRepositoryObserver.onDatabaseException(exception);
         }
+    }
+
+    @NonNull
+    Result<RepositoryContent> createContent(@NonNull RepositoryObject subject, int type, @NonNull List<BaseService.AttributeNameValue> attributes,
+                                            @Nullable ConversationService.DescriptorId descriptorId, long expirationDate) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "createContent: subject=" + subject + " type=" + type + " attributes=" + attributes + " descriptorId=" + descriptorId + " expirationDate=" + expirationDate);
+        }
+
+        long creationDate = System.currentTimeMillis();
+        try (Transaction transaction = newTransaction()) {
+
+            long id = transaction.allocateId(DatabaseTable.TABLE_REPOSITORY_CONTENT);
+            final ContentValues values = new ContentValues();
+            values.put(Columns.ID, id);
+            values.put(Columns.CREATION_DATE, creationDate);
+            values.put(Columns.MODIFICATION_DATE, creationDate);
+            values.put(Columns.TYPE, type);
+            values.put(Columns.SUBJECT, subject.getDatabaseId().getId());
+            values.put(Columns.FLAGS, 1);
+            if (descriptorId != null) {
+                values.put(Columns.DESCRIPTOR, descriptorId.id);
+            }
+            if (expirationDate > 0) {
+                values.put(Columns.EXPIRATION_DATE, expirationDate);
+            }
+            byte[] data = BinaryCompactEncoder.serialize(attributes);
+            values.put(Columns.CONTENT, data);
+
+            transaction.insertOrThrow(Tables.REPOSITORY_CONTENT, null, values);
+            transaction.commit();
+            return new Result<>(new RepositoryContentImpl(subject, id, type, creationDate, expirationDate, creationDate, descriptorId, attributes, null));
+
+        } catch (Exception exception) {
+            return new Result<>(mRepositoryObserver.onDatabaseException(exception));
+        }
+    }
+
+    @NonNull
+    Result<RepositoryContent> createContent(@NonNull RepositoryObject subject, int type, @NonNull byte[] data,
+                                            @Nullable ConversationService.DescriptorId descriptorId, long expirationDate) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "createContent: subject=" + subject + " type=" + type + " data=" + data.length + " descriptorId=" + descriptorId + " expirationDate=" + expirationDate);
+        }
+
+        long creationDate = System.currentTimeMillis();
+        try (Transaction transaction = newTransaction()) {
+
+            long id = transaction.allocateId(DatabaseTable.TABLE_REPOSITORY_CONTENT);
+            final ContentValues values = new ContentValues();
+            values.put(Columns.ID, id);
+            values.put(Columns.CREATION_DATE, creationDate);
+            values.put(Columns.MODIFICATION_DATE, creationDate);
+            values.put(Columns.TYPE, type);
+            values.put(Columns.SUBJECT, subject.getDatabaseId().getId());
+            values.put(Columns.FLAGS, 0);
+            if (descriptorId != null) {
+                values.put(Columns.DESCRIPTOR, descriptorId.id);
+            }
+            if (expirationDate > 0) {
+                values.put(Columns.EXPIRATION_DATE, expirationDate);
+            }
+            values.put(Columns.CONTENT, data);
+
+            transaction.insertOrThrow(Tables.REPOSITORY_CONTENT, null, values);
+            transaction.commit();
+            return new Result<>(new RepositoryContentImpl(subject, id, type, creationDate, expirationDate, creationDate, descriptorId, null, data));
+
+        } catch (Exception exception) {
+            return new Result<>(mRepositoryObserver.onDatabaseException(exception));
+        }
+    }
+
+    /**
+     * Update the repository content with a new list of attributes or a new raw content.
+     * @param content the content to update.
+     * @param attributes the new list of attributes.
+     * @return SUCCESS if the operation succeeded or an error code.
+     */
+    @NonNull
+    ErrorCode updateContent(@NonNull RepositoryContentImpl content, @NonNull List<BaseService.AttributeNameValue> attributes) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "updateContent: content=" + content + " attributes=" + attributes);
+        }
+
+        try (Transaction transaction = newTransaction()) {
+
+            final long modificationDate = System.currentTimeMillis();
+            final byte[] data = BinaryCompactEncoder.serialize(attributes);
+            final ContentValues values = new ContentValues();
+            values.put(Columns.CONTENT, data);
+            values.put(Columns.FLAGS, 1);
+            values.put(Columns.MODIFICATION_DATE, modificationDate);
+            transaction.updateWithId(Tables.REPOSITORY_CONTENT, values, content.getId());
+            transaction.commit();
+            content.update(attributes, modificationDate);
+            return ErrorCode.SUCCESS;
+
+        } catch (Exception exception) {
+            return mRepositoryObserver.onDatabaseException(exception);
+        }
+    }
+
+    @NonNull
+    ErrorCode updateContent(@NonNull RepositoryContentImpl content, @NonNull byte[] data) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "updateContent: content=" + content + " data=" + data.length);
+        }
+        try (Transaction transaction = newTransaction()) {
+
+            final long modificationDate = System.currentTimeMillis();
+            final ContentValues values = new ContentValues();
+            values.put(Columns.CONTENT, data);
+            values.put(Columns.MODIFICATION_DATE, modificationDate);
+            values.put(Columns.FLAGS, 0);
+            transaction.updateWithId(Tables.REPOSITORY_CONTENT, values, content.getId());
+            transaction.commit();
+            content.update(data, modificationDate);
+            return ErrorCode.SUCCESS;
+
+        } catch (Exception exception) {
+            return mRepositoryObserver.onDatabaseException(exception);
+        }
+    }
+
+    @NonNull
+    ErrorCode deleteContent(@NonNull RepositoryContent content) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "deleteContent: content=" + content);
+        }
+
+        try (Transaction transaction = newTransaction()) {
+            transaction.deleteWithId(Tables.REPOSITORY_CONTENT, content.getId());
+            transaction.commit();
+            return ErrorCode.SUCCESS;
+
+        } catch (Exception exception) {
+            return mRepositoryObserver.onDatabaseException(exception);
+        }
+    }
+
+    @NonNull
+    Result<RepositoryContent> getContent(@NonNull RepositoryObject subject, long contentId) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "getContent: contentId=" + contentId);
+        }
+
+        final QueryBuilder query = new QueryBuilder("r.id, r.creationDate, r.modificationDate, r.expirationDate,"
+                + " r.type, r.flags, r.descriptor, r.content FROM repositoryContent AS r");
+
+        query.filterLong("r.id", contentId);
+        query.filterLong("r.subject", subject.getDatabaseId().getId());
+        try (DatabaseCursor cursor = mDatabase.execQuery(query)) {
+
+            if (cursor.moveToNext()) {
+                final long id = cursor.getLong(0);
+                final RepositoryContent repoContent = loadRepositoryContent(subject, cursor, id, 1);
+                return new Result<>(repoContent);
+            }
+            return new Result<>(ErrorCode.ITEM_NOT_FOUND);
+
+        } catch (DatabaseException exception) {
+            Log.e(LOG_TAG, "Database exception", exception);
+            return new Result<>(mRepositoryObserver.onDatabaseException(exception));
+        }
+    }
+
+    @NonNull
+    List<RepositoryContent> listContents(@NonNull RepositoryObject subject, long beforeTimestamp, int maxCount) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "listContents: subject=" + subject + " beforeTimestamp=" + beforeTimestamp + " maxCount=" + maxCount);
+        }
+
+        final QueryBuilder query = new QueryBuilder("r.id, r.creationDate, r.modificationDate, r.expirationDate,"
+                + " r.type, r.flags, r.descriptor, r.content FROM repositoryContent AS r");
+
+        query.filterLong("r.subject", subject.getDatabaseId().getId());
+        if (beforeTimestamp > 0) {
+            query.filterBefore("r.creationDate", beforeTimestamp);
+        }
+        query.where(" (r.expirationDate IS NULL OR");
+        query.filter("r.expirationDate > ?)", String.valueOf(System.currentTimeMillis()));
+        query.append(" ORDER BY r.creationDate DESC");
+        query.limit(maxCount);
+        List<RepositoryContent> result = new ArrayList<>();
+        try (DatabaseCursor cursor = mDatabase.execQuery(query)) {
+
+            while (cursor.moveToNext()) {
+                final long id = cursor.getLong(0);
+                final RepositoryContent repoContent = loadRepositoryContent(subject, cursor, id, 1);
+                result.add(repoContent);
+            }
+
+        } catch (DatabaseException exception) {
+            Log.e(LOG_TAG, "Database exception", exception);
+        }
+        return result;
+    }
+
+    @NonNull
+    private RepositoryContent loadRepositoryContent(@NonNull RepositoryObject subject, @NonNull DatabaseCursor cursor, long id, int offset) throws DatabaseException {
+
+        long creationDate = cursor.getLong(offset);
+        long modificationDate = cursor.getLong(offset + 1);
+        long expirationDate = cursor.getLong(offset + 2);
+        int type = cursor.getInt(offset + 3);
+        int flags = cursor.getInt(offset + 4);
+        long descriptorId = cursor.getLong(offset + 5);
+        byte[] data = cursor.getBlob(offset + 6);
+
+        if ((flags & 1) == 1) {
+            final List<BaseService.AttributeNameValue> attributes = BinaryCompactDecoder.deserialize(data);
+            return new RepositoryContentImpl(subject, id, type, creationDate, expirationDate, modificationDate, null, attributes, null);
+        }
+        return new RepositoryContentImpl(subject, id, type, creationDate, expirationDate, modificationDate, null, null, data);
     }
 
     boolean isMigrationRunning() {
@@ -802,7 +1125,9 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
             statSchemaId = binaryDecoder.readUUID();
             schemaVersion = binaryDecoder.readInt();
             if (ObjectStatImpl.SCHEMA_ID.equals(statSchemaId)) {
-                if (ObjectStatImpl.SCHEMA_VERSION_4 == schemaVersion) {
+                if (ObjectStatImpl.SCHEMA_VERSION_5 == schemaVersion) {
+                    return (ObjectStatImpl) ObjectStatImpl.SERIALIZER_5.deserialize(databaseId, binaryDecoder);
+                } else if (ObjectStatImpl.SCHEMA_VERSION_4 == schemaVersion) {
                     return (ObjectStatImpl) ObjectStatImpl.SERIALIZER_4.deserialize(databaseId, binaryDecoder);
                 } else if (ObjectStatImpl.SCHEMA_VERSION_3 == schemaVersion) {
                     return (ObjectStatImpl) ObjectStatImpl.SERIALIZER_3.deserialize(databaseId, binaryDecoder);
@@ -811,12 +1136,12 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
                 } else if (ObjectStatImpl.SCHEMA_VERSION_1 == schemaVersion) {
                     return (ObjectStatImpl) ObjectStatImpl.SERIALIZER_1.deserialize(databaseId, binaryDecoder);
                 } else {
-                    mService.getTwinlifeImpl().assertion(TwinlifeAssertPoint.UNKNOWN_VERSION,
+                    mRepositoryObserver.assertion(TwinlifeAssertPoint.UNKNOWN_VERSION,
                             AssertPoint.create(RepositoryServiceProvider.class).putSchemaId(statSchemaId).putMarker(schemaVersion));
                 }
             }
         } catch (SerializerException ex) {
-            mService.getTwinlifeImpl().exception(TwinlifeAssertPoint.SERIALIZER_EXCEPTION, ex,
+            mRepositoryObserver.exception(TwinlifeAssertPoint.SERIALIZER_EXCEPTION, ex,
                     AssertPoint.create(RepositoryServiceProvider.class).putSchemaId(statSchemaId).putMarker(schemaVersion));
         }
         return null;
@@ -830,10 +1155,10 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
         ByteArrayOutputStream outputStream = new ByteArrayOutputStream(DEFAULT_SIZE);
         BinaryEncoder binaryEncoder = new BinaryEncoder(outputStream);
         try {
-            ObjectStatImpl.SERIALIZER_4.serialize(mService.getSerializerFactoryImpl(), binaryEncoder, stats);
+            ObjectStatImpl.SERIALIZER_5.serialize(mRepositoryObserver.getSerializerFactoryImpl(), binaryEncoder, stats);
 
         } catch (SerializerException ex) {
-            mService.getTwinlifeImpl().exception(TwinlifeAssertPoint.SERIALIZER_EXCEPTION, ex, null);
+            mRepositoryObserver.exception(TwinlifeAssertPoint.SERIALIZER_EXCEPTION, ex, null);
             return;
         }
 
@@ -882,7 +1207,7 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
             // offset += TWINCODE_IN_COLUMN_COUNT;
         }
         if (!result.isValid()) {
-            mService.notifyInvalid(result);
+            mRepositoryObserver.notifyInvalid(result);
             return null;
         }
         if (object == null) {
@@ -1023,13 +1348,13 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
 
                     String attrContent = new String(bytes);
                     try {
-                        attributes = mService.deserializeContent(attrContent);
+                        attributes = deserializeContent(attrContent);
                     } catch (Exception exception) {
                         //
                         // Handle possible meta-character '&' in contact name (stored before escaping XML meta-characters in serialization)
                         //
                         try {
-                            attributes = mService.deserializeContent(Utils.escapeAmpersand(attrContent));
+                            attributes = deserializeContent(Utils.escapeAmpersand(attrContent));
                         } catch (Exception ignored) {
                         }
                     }
@@ -1057,5 +1382,42 @@ public class RepositoryServiceProvider extends DatabaseServiceProvider implement
         if (BuildConfig.ENABLE_EVENT_MONITOR) {
             EventMonitor.event("Migrated " + count + " objects with schema " + schemaId, startTime);
         }
+    }
+
+    /**
+     * Deserialize the XML content of a repository object stored by an old database version.
+     *
+     * @param content the XML content.
+     * @return the list of attributes or null if the content is invalid.
+     */
+    @Nullable
+    private List<BaseService.AttributeNameValue> deserializeContent(@NonNull String content) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "deserializeContent: content=" + content);
+        }
+
+        if (mParser == null) {
+            Log.e(LOG_TAG, "mParser is null, can't deserialize content");
+            return null;
+        }
+
+        ArrayData arrayData = new ArrayData();
+        synchronized (mParser) {
+            try {
+                mParser.setInput(new StringReader(content));
+                arrayData.parse(mParser);
+            } catch (XmlPullParserException | SerializerException ignored) {
+                return null;
+            }
+        }
+
+        List<Data> values = arrayData.getValues();
+        if (values.size() == 1) {
+            Data value = values.get(0);
+
+            return value.isArrayData() ? ((ArrayData) value).getData() : new ArrayList<>();
+        }
+
+        return new ArrayList<>();
     }
 }

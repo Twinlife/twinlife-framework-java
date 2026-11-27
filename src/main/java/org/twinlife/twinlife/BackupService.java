@@ -38,10 +38,19 @@ public interface BackupService extends BaseService<BackupService.ServiceObserver
         GET_ALL_TWINCODES,
         CHECK_CONSISTENCY,
         WAIT_CONFIRM,
+        SERVER_COMMIT,
+        // The server has committed the restore, the images and the database are being committed on the device.
+        LOCAL_COMMIT,
         SYNCING_OBJECTS,
-        COMMIT,
         CANCEL,
-        TERMINATED
+        TERMINATED;
+
+        public boolean isCancelable() {
+            return this != SERVER_COMMIT &&
+                    this != LOCAL_COMMIT &&
+                    this != SYNCING_OBJECTS &&
+                    this != TERMINATED;
+        }
     }
 
     enum TerminateReason {
@@ -53,34 +62,58 @@ public interface BackupService extends BaseService<BackupService.ServiceObserver
     enum ErrorCode {
         INTERNAL_ERROR,
 
-        // Not enough space on the device.
+        /**
+         * Not enough space on the device.
+         */
         NO_SPACE_LEFT,
 
-        // Read or write error while saving the file.
+        /**
+         * Read or write error while saving the file.
+         */
         IO_ERROR,
 
-        // Backup key was revoked
+        /**
+         * Backup key was revoked
+         */
         REVOKED,
 
-        // The current version is older than the version that performed the backup.
+        /**
+         * The current version is older than the version that performed the backup.
+         */
         WRONG_VERSION,
 
-        // The backup file was created on another variant.
+        /**
+         * The backup file was created on another variant.
+         */
         WRONG_APP,
 
-        // Error occurred while generating the key
+        /**
+         * Error occurred while generating the key
+         */
         KEY_GEN_FAILED,
 
-        // Can't decrypt the AccountSecuredConfiguration's schema ID: the key is invalid or has been revoked
-        // (or the file is invalid, but we successfully read the header so it's most likely a key problem).
+        /**
+         * Can't decrypt the AccountSecuredConfiguration's schema ID: the key is invalid or has been revoked
+         * (or the file is invalid, but we successfully read the header so it's most likely a key problem).
+         */
         INVALID_KEY,
 
-        // The backup file's content is corrupted, or otherwise invalid
+        /**
+         * The backup file's content is corrupted, or otherwise invalid
+         */
         INVALID_FILE,
 
         SYNC_FAILED,
 
         DIFFERENT_ACCOUNT,
+
+        /**
+         * <ul>
+         * <li>Backup: the active DB has no object and/or no twincodeOutbound.
+         * <li>Restore: the restored DB has no object and/or no twincodeOutbound (empty backup file, or something went wrong while restoring).
+         * </ul>
+         */
+        EMPTY_DATABASE,
 
         SUCCESS
     }

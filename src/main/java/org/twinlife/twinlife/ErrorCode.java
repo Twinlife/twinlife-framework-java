@@ -55,7 +55,8 @@ public enum ErrorCode {
     RESTORE_IN_PROGRESS,  // The account is currently being restored on another device. Retry later to see if the restore failed/was rolled back.
     ACCOUNT_RESTORED,     // The account was successfully restored on another device. This device can no longer be used to access it.
     EXISTS,
-    KEYSTORE_ERROR;       // The Android keystore is not secure enough or has errors during startup.
+    KEYSTORE_ERROR,       // The Android keystore is not secure enough or has errors during startup.
+    DATABASE_DOWNGRADE_ERROR;
 
     public static int fromErrorCode(@Nullable ErrorCode errorCode) {
         if (errorCode != null) {
@@ -182,6 +183,9 @@ public enum ErrorCode {
 
                 case KEYSTORE_ERROR:
                     return 40;
+
+                case DATABASE_DOWNGRADE_ERROR:
+                    return 41;
             }
         }
         return 7;
@@ -349,6 +353,10 @@ public enum ErrorCode {
 
             case 40:
                 errorCode = ErrorCode.KEYSTORE_ERROR;
+                break;
+
+            case 41:
+                errorCode = ErrorCode.DATABASE_DOWNGRADE_ERROR;
                 break;
 
             case 8:

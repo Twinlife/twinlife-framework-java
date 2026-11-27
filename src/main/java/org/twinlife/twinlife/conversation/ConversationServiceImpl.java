@@ -68,6 +68,8 @@ import org.twinlife.twinlife.conversation.ConversationServiceIQ.UpdateGroupMembe
 import org.twinlife.twinlife.conversation.UpdateDescriptorTimestampOperation.UpdateDescriptorTimestampType;
 import org.twinlife.twinlife.crypto.CryptoServiceImpl;
 import org.twinlife.twinlife.crypto.SignatureInfoIQ;
+import org.twinlife.twinlife.modules.ConversationProcessor;
+import org.twinlife.twinlife.modules.TwinlifeModule;
 import org.twinlife.twinlife.peerconnection.DataChannelHandler;
 import org.twinlife.twinlife.peerconnection.PeerConnectionServiceImpl;
 import org.twinlife.twinlife.util.BinaryCompactDecoder;
@@ -112,7 +114,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.twinlife.twinlife.conversation.Operation.Type.SYNCHRONIZE_CONVERSATION;
 
-public class ConversationServiceImpl extends BaseServiceImpl<ConversationService.ServiceObserver> implements ConversationService, PeerConnectionService.DataChannelObserver, PeerConnectionService.PeerConnectionObserver {
+public class ConversationServiceImpl extends BaseServiceImpl<ConversationService.ServiceObserver> implements ConversationService, PeerConnectionService.DataChannelObserver, PeerConnectionService.PeerConnectionObserver, ConversationServiceProvider.Observer, ConversationProcessor {
 
     private static final String LOG_TAG = "ConversationServiceImpl";
     private static final boolean INFO = false;
@@ -631,12 +633,13 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         }
     }
 
-    public ConversationServiceImpl(@NonNull TwinlifeImpl twinlifeImpl, @NonNull Connection connection, @NonNull ImageTools imageTools) {
+    public ConversationServiceImpl(@NonNull TwinlifeImpl twinlifeImpl, @NonNull Connection connection, @NonNull ImageTools imageTools,
+                                   @Nullable TwinlifeModule[] modules) {
         super(twinlifeImpl, connection);
 
         setServiceConfiguration(new ConversationServiceConfiguration());
 
-        mServiceProvider = new ConversationServiceProvider(this, twinlifeImpl.getDatabaseService());
+        mServiceProvider = new ConversationServiceProvider(this, twinlifeImpl.getDatabaseService(), modules);
         mCryptoService = twinlifeImpl.getCryptoService();
         mTwincodeOutboundService = twinlifeImpl.getTwincodeOutboundService();
         mTwincodeInboundService = mTwinlifeImpl.getTwincodeInboundService();
@@ -899,7 +902,7 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         if (connection == null) {
             mPeerConnectionService.terminatePeerConnection(peerConnectionId, TerminateReason.BUSY);
         } else {
-            final Offer offer = new Offer(false, false, false, true);
+            final Offer offer = new Offer(false, false, true);
             final OfferToReceive offerToReceive = new OfferToReceive(false, false, true);
             mPeerConnectionService.createIncomingPeerConnection(peerConnectionId, conversationImpl.getSubject(),
                     peerTwincodeOutbound, offer, offerToReceive, this, this, (ErrorCode errorCode, UUID id) -> {
@@ -1031,7 +1034,7 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
             return null;
         }
 
-        return groupConversation.getMember(groupTwincodeId);
+        return groupConversation.getMember(memberTwincodeId);
     }
 
     @Override
@@ -1103,12 +1106,12 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
                     }
                 }
                 addOperations(pendingOperations);
-            } else if (ownerDeleteList != null) {
-                // No member, if we have sent some files, delete them.
-                deleteDescriptorFiles(ownerDeleteList);
             }
 
             // Cleanup files at the end.
+            if (ownerDeleteList != null) {
+                deleteDescriptorFiles(ownerDeleteList);
+            }
             if (peerDeleteList != null) {
                 deleteDescriptorFiles(peerDeleteList);
             }
@@ -1447,6 +1450,10 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
                 FileDescriptorImpl fileDescriptorImpl = (FileDescriptorImpl) forwarded;
 
                 operation = new PushFileOperation(conversationImpl, fileDescriptorImpl);
+            } else if (forwarded instanceof TwincodeDescriptorImpl) {
+                TwincodeDescriptorImpl twincodeDescriptorImpl = (TwincodeDescriptorImpl) forwarded;
+
+                operation = new PushTwincodeOperation(conversationImpl, twincodeDescriptorImpl);
             } else {
                 break;
             }
@@ -1464,13 +1471,31 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
     }
 
     /**
+     * Create a new descriptor for the conversation.  The factory create() method is called with the
+     * assigned descriptor id, new sequence id and the conversation id.  It must create the final
+     * descriptor instance and populate it with values.  The method is called within a database
+     * transaction.
+     *
+     * @param conversation the conversation to which the descriptor is assigned.
+     * @param factory the factory to create the descriptor.
+     * @return the descriptor instance or null.
+     */
+    @Override
+    @Nullable
+    public <D extends DescriptorImpl> D createDescriptor(@NonNull Conversation conversation, @NonNull ConversationProcessor.DescriptorFactory<D> factory) {
+
+        return mServiceProvider.createDescriptor(conversation, factory);
+    }
+
+    /**
      * Proceed with adding a list of operations associated with different conversations.
      * The operations are saved in a single SQL transaction for a serious performance improvement.
      * The operations are then given to the conversation scheduler.
      *
      * @param pendingOperations the list of conversations, operation that were added.
      */
-    void addOperations(@NonNull Map<ConversationImpl, Object> pendingOperations) {
+    @Override
+    public void addOperations(@NonNull Map<ConversationImpl, Object> pendingOperations) {
         if (DEBUG) {
             Log.d(LOG_TAG, "addOperations: pendingOperations=" + pendingOperations);
         }
@@ -1488,6 +1513,22 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
             }
         }
         mScheduler.scheduleOperations();
+    }
+
+    @Override
+    public void finishOperation(@Nullable Operation operation, @NonNull ConversationConnection connection) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "finishOperation: operation=" + operation + " connection=" + connection);
+        }
+
+        mScheduler.finishOperation(operation, connection);
+    }
+
+    @Override
+    @Nullable
+    public Operation getOperation(@NonNull DatabaseIdentifier conversationId, long requestId) {
+
+        return mScheduler.getOperation(conversationId, requestId);
     }
 
     @Override
@@ -1603,7 +1644,8 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         notifyPushDescriptor(requestId, conversation, objectDescriptorImpl);
     }
 
-    private void notifyPushDescriptor(long requestId, @NonNull Conversation conversation, @NonNull Descriptor descriptor) {
+    @Override
+    public void notifyPushDescriptor(long requestId, @NonNull Conversation conversation, @NonNull Descriptor descriptor) {
         if (DEBUG) {
             Log.d(LOG_TAG, "notifyPushDescriptor: requestId=" + requestId + " conversation=" + conversation + " descriptor=" + descriptor);
         }
@@ -2014,6 +2056,10 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         if (!conversation.hasPermission(Permission.SEND_MESSAGE)) {
             onError(requestId, ErrorCode.NO_PERMISSION, null);
 
+            return;
+        }
+        if (choices.size() > PollDescriptor.MAX_CHOICE) {
+            onError(requestId, ErrorCode.BAD_REQUEST, null);
             return;
         }
 
@@ -3074,10 +3120,6 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         }
 
         File filesDir = mTwinlifeImpl.getFilesDir();
-        if (filesDir == null) {
-
-            return null;
-        }
 
         FileDescriptorImpl descriptorImpl = (FileDescriptorImpl) descriptor;
         return descriptorImpl.getThumbnail(filesDir);
@@ -3101,10 +3143,6 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         }
 
         File filesDir = mTwinlifeImpl.getFilesDir();
-        if (filesDir == null) {
-
-            return null;
-        }
 
         FileDescriptorImpl descriptorImpl = (FileDescriptorImpl) descriptor;
         File file = descriptorImpl.getThumbnailFile(filesDir);
@@ -3308,7 +3346,8 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
      *
      * @param list the list of conversations.
      */
-    void notifyDeletedConversation(@NonNull List<ConversationImpl> list) {
+    @Override
+    public void notifyDeletedConversation(@NonNull List<ConversationImpl> list) {
         if (DEBUG) {
             Log.d(LOG_TAG, "notifyDeletedConversation: list=" + list);
         }
@@ -3334,7 +3373,7 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
     // Private Methods
     //
     @NonNull
-    static List<ConversationImpl> getConversations(@NonNull Conversation conversation, @Nullable UUID sendTo) {
+    public List<ConversationImpl> getConversations(@NonNull Conversation conversation, @Nullable UUID sendTo) {
         if (conversation instanceof ConversationImpl) {
             final List<ConversationImpl> result = new ArrayList<>();
             result.add((ConversationImpl) conversation);
@@ -3362,7 +3401,7 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
      */
 
     @Nullable
-    DescriptorImpl loadDescriptorWithId(long descriptorId) {
+    public DescriptorImpl loadDescriptorWithId(long descriptorId) {
         if (DEBUG) {
             Log.d(LOG_TAG, "loadDescriptorWithId descriptorId=" + descriptorId);
         }
@@ -3370,7 +3409,7 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         return mServiceProvider.loadDescriptorWithId(descriptorId);
     }
 
-    void updateDescriptorImplTimestamps(@NonNull DescriptorImpl descriptorImpl) {
+    public void updateDescriptorImplTimestamps(@NonNull DescriptorImpl descriptorImpl) {
         if (DEBUG) {
             Log.d(LOG_TAG, "updateDescriptorImplTimestamps descriptorImpl=" + descriptorImpl);
         }
@@ -3455,7 +3494,7 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
             descriptorImpl.setReadTimestamp(-1);
             updateDescriptor(descriptorImpl, connection.getConversation());
 
-            mServiceProvider.setAnnotation(descriptorImpl, connection.getConversation().getTwincodeOutbound(), AnnotationType.ERROR, ErrorCode.fromErrorCode(ErrorCode.FEATURE_NOT_SUPPORTED_BY_PEER));
+            mServiceProvider.setAnnotation(descriptorImpl, connection.getConversation().getPeerTwincodeOutbound(), AnnotationType.ERROR, ErrorCode.fromErrorCode(ErrorCode.FEATURE_NOT_SUPPORTED_BY_PEER));
         }
 
         return ErrorCode.FEATURE_NOT_SUPPORTED_BY_PEER;
@@ -3648,7 +3687,7 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
             Log.d(LOG_TAG, "onDataChannelMessage: peerConnectionId=" + peerConnectionId + " bytes=" + buffer);
         }
 
-        Exception exception = null;
+        Throwable exception = null;
         IQ iq = null;
         IQ unkownIQ = null;
         UUID schemaId = null;
@@ -3865,7 +3904,7 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
                 iq = unkownIQ = (IQ) IQ.IQ_SERIALIZER.deserialize(mSerializerFactory, binaryDecoder);
 
             }
-        } catch (Exception lException) {
+        } catch (Exception|OutOfMemoryError lException) {
             exception = lException;
         }
 
@@ -3925,7 +3964,8 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
      *
      * @param packetListener the packet listener to notify of new received packets.
      */
-    void addPacketListener(@NonNull Serializer serializer, @NonNull PeerConnectionBinaryPacketListener packetListener) {
+    @Override
+    public void addPacketListener(@NonNull Serializer serializer, @NonNull PeerConnectionBinaryPacketListener packetListener) {
 
         final SchemaKey key = new SchemaKey(serializer.schemaId, serializer.schemaVersion);
 
@@ -4182,7 +4222,7 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
             }
         }
 
-        final Offer offer = new Offer(false, false, false, true);
+        final Offer offer = new Offer(false, false, true);
         final OfferToReceive offerToReceive = new OfferToReceive(false, false, true);
         notificationContent.timeToLive = OPENING_TIMEOUT * 1000;
 
@@ -4236,6 +4276,9 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
                 || terminateReason == TerminateReason.CONNECTIVITY_ERROR);
         synchronized (mPeerConnectionLock) {
             retryImmediately = retryImmediately && connection.isOpened();
+            if (peerConnectionId != null) {
+                mPeerConnectionId2Conversation.remove(peerConnectionId);
+            }
             final Boolean result = connection.closePeerConnection(peerConnectionId, isIncoming);
             if (result == null) {
                 if (DEBUG) {
@@ -4243,9 +4286,6 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
                 }
 
                 return;
-            }
-            if (peerConnectionId != null) {
-                mPeerConnectionId2Conversation.remove(peerConnectionId);
             }
             isIncoming = result;
         }
@@ -4397,6 +4437,9 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
                     + " operation=" + operation);
         }
         mExecutor.execute(() -> {
+            if (operation.getRequestId() != Operation.NO_REQUEST_ID) {
+                return;
+            }
             if (operation.isInvoke()) {
                 final ErrorCode errorCode = operation.executeInvoke(this, conversationImpl);
                 if (errorCode != ErrorCode.QUEUED) {
@@ -4458,27 +4501,49 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
             Log.d(LOG_TAG, "sendOperationInternal: connection=" + connection);
         }
 
+        // The operation was already executed by another task.
+        if (operation.getRequestId() != Operation.NO_REQUEST_ID) {
+            return;
+        }
+
         final ConversationImpl conversationImpl = connection.getConversation();
+        final boolean isInvoke = operation.isInvoke();
+        if (!isInvoke) {
+            // The P2P connection was closed or replaced after the operation was scheduled: close() has
+            // reset the operations and the scheduler will execute them with the next P2P connection.
+            final boolean isCurrent;
+            synchronized (mPeerConnectionLock) {
+                isCurrent = conversationImpl.getConnection() == connection && connection.isOpened();
+            }
+            if (!isCurrent) {
+                return;
+            }
+        }
         try {
             final ErrorCode errorCode;
-            if (operation.isInvoke()) {
+            if (isInvoke) {
                 errorCode = operation.executeInvoke(this, conversationImpl);
             } else {
                 errorCode = operation.execute(connection);
             }
             if (errorCode != ErrorCode.QUEUED) {
                 mScheduler.finishOperation(operation, connection);
+
+            } else if (!isInvoke && connection.getPeerConnectionId() == null) {
+                // The P2P connection was closed while we executed the operation and the packet was dropped.
+                // If close() has reset the operations before we assigned the request id, nobody will reset it.
+                mScheduler.resetOperation(connection, operation);
             }
 
         } catch (Exception exception) {
             mScheduler.finishOperation(operation, connection);
             mTwinlifeImpl.exception(ConversationAssertPoint.SEND_OP, exception,
                     AssertPoint.createPeerConnectionId(connection.getPeerConnectionId())
-                            .put(operation.getType()));
+                            .put(operation.getType().getCode()));
         }
     }
 
-    private int getDeviceState(@NonNull ConversationConnection connection) {
+    int getDeviceState(@NonNull ConversationConnection connection) {
         if (DEBUG) {
             Log.d(LOG_TAG, "getDeviceState: connection=" + connection);
         }
@@ -5564,7 +5629,7 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
                     mServiceProvider.updateDescriptor(currentGeolocationDescriptorImpl);
 
                     for (ConversationService.ServiceObserver serviceObserver : getServiceObservers()) {
-                        mTwinlifeExecutor.execute(() -> serviceObserver.onUpdateDescriptor(DEFAULT_REQUEST_ID, conversationImpl, geolocationDescriptorImpl, UpdateType.CONTENT));
+                        mTwinlifeExecutor.execute(() -> serviceObserver.onUpdateDescriptor(DEFAULT_REQUEST_ID, conversationImpl, currentGeolocationDescriptorImpl, UpdateType.CONTENT));
                     }
                 }
             }
@@ -5608,7 +5673,7 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
                     mServiceProvider.updateDescriptor(currentGeolocationDescriptorImpl);
 
                     for (ConversationService.ServiceObserver serviceObserver : getServiceObservers()) {
-                        mTwinlifeExecutor.execute(() -> serviceObserver.onUpdateDescriptor(DEFAULT_REQUEST_ID, conversationImpl, geolocationDescriptorImpl, UpdateType.CONTENT));
+                        mTwinlifeExecutor.execute(() -> serviceObserver.onUpdateDescriptor(DEFAULT_REQUEST_ID, conversationImpl, currentGeolocationDescriptorImpl, UpdateType.CONTENT));
                     }
                 }
             }
@@ -5883,13 +5948,17 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
                 // If we are offline or timed out don't acknowledge the joinIQ: the peer must retry
                 // (we must force a close of the P2P connection in case it is still opened).
                 if (errorCode == ErrorCode.TWINLIFE_OFFLINE) {
-                    close(connection, false, connection.getPeerConnectionId(), TerminateReason.CONNECTIVITY_ERROR);
+                    if (connection == conversationImpl.getConnection()) {
+                        closeConnection(connection, TerminateReason.CONNECTIVITY_ERROR);
+                    }
                     return;
                 }
 
                 final Consumer<GroupConversationManager.JoinResult> consumer = (errorCode2, joinResult) -> {
                     if (errorCode2 == ErrorCode.TWINLIFE_OFFLINE) {
-                        close(connection, false, connection.getPeerConnectionId(), TerminateReason.CONNECTIVITY_ERROR);
+                        if (connection == conversationImpl.getConnection()) {
+                            closeConnection(connection, TerminateReason.CONNECTIVITY_ERROR);
+                        }
                         return;
                     }
 
@@ -5957,7 +6026,9 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
                 // If we are offline or timed out don't acknowledge the joinIQ: the peer must retry
                 // (we must force a close of the P2P connection in case it is still opened).
                 if (errorCode == ErrorCode.TIMEOUT_ERROR || errorCode == ErrorCode.TWINLIFE_OFFLINE) {
-                    close(connection, false, connection.getPeerConnectionId(), TerminateReason.CONNECTIVITY_ERROR);
+                    if (connection == conversationImpl.getConnection()) {
+                        closeConnection(connection, TerminateReason.CONNECTIVITY_ERROR);
+                    }
                     return;
                 }
 
@@ -7009,7 +7080,9 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
                     // If we are offline or timed out don't finish the operation: we must retry it.
                     // (we must force a close of the P2P connection in case it is still opened).
                     if (errorCode == ErrorCode.TWINLIFE_OFFLINE) {
-                        close(connection, false, connection.getPeerConnectionId(), TerminateReason.CONNECTIVITY_ERROR);
+                        if (connection == conversationImpl.getConnection()) {
+                            closeConnection(connection, TerminateReason.CONNECTIVITY_ERROR);
+                        }
                         return;
                     }
                     if (twincodeOutbound != null) {
@@ -7170,7 +7243,8 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         mScheduler.finishInvokeOperation(operation, conversationImpl);
     }
 
-    private void popDescriptor(@NonNull DescriptorImpl descriptor, @NonNull ConversationConnection connection) {
+    @Override
+    public void popDescriptor(@NonNull DescriptorImpl descriptor, @NonNull ConversationConnection connection) {
         if (DEBUG) {
             Log.d(LOG_TAG, "popDescriptor: descriptor=" + descriptor + " connection=" + connection);
         }
@@ -7191,7 +7265,8 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         }
     }
 
-    private void updateDescriptor(@NonNull DescriptorImpl descriptor, @NonNull ConversationImpl conversationImpl) {
+    @Override
+    public void updateDescriptor(@NonNull DescriptorImpl descriptor, @NonNull ConversationImpl conversationImpl) {
         if (DEBUG) {
             Log.d(LOG_TAG, "updateDescriptor: descriptor=" + descriptor + " conversation=" + conversationImpl);
         }
@@ -7210,10 +7285,6 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         }
 
         File filesDir = mTwinlifeImpl.getFilesDir();
-        if (filesDir == null) {
-
-            return;
-        }
 
         File conversationDir = new File(filesDir, Twinlife.CONVERSATIONS_DIR);
         File cdir = new File(conversationDir, descriptorId.twincodeOutboundId.toString());
@@ -7254,10 +7325,6 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         }
 
         File filesDir = mTwinlifeImpl.getFilesDir();
-        if (filesDir == null) {
-
-            return null;
-        }
 
         File conversationDir = new File(filesDir, Twinlife.CONVERSATIONS_DIR);
         File cdir = new File(conversationDir, fileDescriptor.getTwincodeOutboundId().toString());
@@ -7326,6 +7393,14 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
             Log.d(LOG_TAG, "getPath: twincodeOutboundId=" + twincodeOutboundId + " sequenceId=" + sequenceId + " extension=" + extension);
         }
 
+        // The extension could be provided by the peer: refuse to create a file outside of the conversation directory.
+        if (extension != null && FileDescriptorImpl.checkExtension(extension) == null) {
+            if (Logger.ERROR) {
+                Logger.error(LOG_TAG, "Invalid file extension for ", twincodeOutboundId, " ", sequenceId);
+            }
+            return null;
+        }
+
         final File filesDir = mTwinlifeImpl.getFilesDir();
         StringBuilder stringBuilder = new StringBuilder();
         stringBuilder.append(filesDir.getAbsolutePath());
@@ -7388,10 +7463,6 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         }
 
         File filesDir = mTwinlifeImpl.getFilesDir();
-        if (filesDir == null) {
-
-            return false;
-        }
 
         File srcPath = new File(filesDir, source.getPath());
         File dstPath = new File(filesDir, destination.getPath());
@@ -7425,9 +7496,24 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
             Log.d(LOG_TAG, "saveFile: twincodeOutboundId=" + twincodeOutboundId + " path=" + path + " extension=" + extension + " toBeDeleted=" + toBeDeleted);
         }
 
+        final boolean isFile = "file".equals(path.getScheme());
         File deleteFile = null;
-        if (toBeDeleted && "file".equals(path.getScheme())) {
-            deleteFile = new File(path.getPath());
+        if (isFile) {
+            final String sourcePath = path.getPath();
+            if (sourcePath == null) {
+                return new Pair<>(ErrorCode.BAD_REQUEST, null);
+            }
+            final File sourceFile = new File(sourcePath);
+            if (!Utils.isAllowedSharedFile(sourceFile, getFilesDir().getParentFile())) {
+                if (Logger.ERROR) {
+                    Logger.error(LOG_TAG, "File ", path, " is an internal file and must not be shared!");
+                }
+                return new Pair<>(ErrorCode.NOT_AUTHORIZED_OPERATION, null);
+            }
+
+            if (toBeDeleted) {
+                deleteFile = sourceFile;
+            }
         }
 
         String toPath = getPath(twincodeOutboundId, sequenceId, extension);
@@ -7478,7 +7564,7 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         String extension = null;
         int index = name.lastIndexOf(".");
         if (index >= 0) {
-            extension = name.substring(index + 1).toLowerCase();
+            extension = FileDescriptorImpl.checkExtension(name.substring(index + 1).toLowerCase());
         }
 
         final UUID twincodeOutboundId = conversationImpl.getTwincodeOutboundId();
@@ -7713,10 +7799,6 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         }
 
         File filesDir = mTwinlifeImpl.getFilesDir();
-        if (filesDir == null) {
-
-            return;
-        }
 
         filesDir = new File(filesDir, Twinlife.CONVERSATIONS_DIR);
 
@@ -7754,10 +7836,6 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         }
 
         File filesDir = mTwinlifeImpl.getFilesDir();
-        if (filesDir == null) {
-
-            return;
-        }
 
         final Map<UUID, Set<Long>> deleteMap = new HashMap<>();
         for (DescriptorId descriptorId : descriptorIds) {
@@ -7814,10 +7892,6 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         }
 
         File filesDir = mTwinlifeImpl.getFilesDir();
-        if (filesDir == null) {
-
-            return;
-        }
 
         filesDir = new File(filesDir, Twinlife.CONVERSATIONS_DIR);
         for (DescriptorId descriptorId : resetList.values()) {

@@ -592,7 +592,7 @@ public class TwinlifeContextImpl implements TwinlifeContext {
         return mTwinlifeImpl.getFilesDir();
     }
 
-    @Nullable
+    @NonNull
     public final File getCacheDir() {
         if (DEBUG) {
             Log.d(LOG_TAG, "getCacheDir");
@@ -700,6 +700,10 @@ public class TwinlifeContextImpl implements TwinlifeContext {
             Log.d(LOG_TAG, "fireFatalError: errorCode=" + errorCode);
         }
 
+        for (Observer observer : mPendingObservers) {
+            setObserver(observer);
+        }
+        mPendingObservers.clear();
         for (Observer observer : mObservers) {
             mTwinlifeExecutor.execute(() -> observer.onFatalError(errorCode));
         }

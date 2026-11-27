@@ -233,6 +233,12 @@ public class TwincodeInboundServiceImpl extends BaseServiceImpl<BaseService.Serv
         synchronized (mPendingRequests) {
             mPendingRequests.clear();
         }
+
+        // Forget the invocations being processed: the server sends them again after the next sign in
+        // and onInvokeTwincode() must not ignore them because of a stale entry.
+        synchronized (mPendingInvocations) {
+            mPendingInvocations.clear();
+        }
     }
 
     //
@@ -386,7 +392,9 @@ public class TwincodeInboundServiceImpl extends BaseServiceImpl<BaseService.Serv
         }
 
         if (!isServiceOn()) {
-
+            // Still finish the invocation locally: a stale pending invocation would block waitInvocations()
+            // and the invocations queued behind it for the same twincode.
+            finishInvocation(invocationId);
             return;
         }
 
@@ -531,17 +539,22 @@ public class TwincodeInboundServiceImpl extends BaseServiceImpl<BaseService.Serv
             Log.d(LOG_TAG, "onGetTwincode iq=" + iq);
         }
 
-        final long requestId = iq.getRequestId();
-        receivedIQ(requestId);
-
-        final GetTwincodePendingRequest request;
-        synchronized (this) {
-            request = (GetTwincodePendingRequest) mPendingRequests.remove(requestId);
-        }
-        if (request == null) {
+        if (!(iq instanceof OnGetTwincodeIQ)) {
             return;
         }
 
+        final long requestId = iq.getRequestId();
+        receivedIQ(requestId);
+
+        final PendingRequest pendingRequest;
+        synchronized (mPendingRequests) {
+            pendingRequest = mPendingRequests.remove(requestId);
+        }
+        if (!(pendingRequest instanceof GetTwincodePendingRequest)) {
+            return;
+        }
+
+        final GetTwincodePendingRequest request = (GetTwincodePendingRequest) pendingRequest;
         final OnGetTwincodeIQ onGetTwincodeIQ = (OnGetTwincodeIQ) iq;
         final long modificationDate = onGetTwincodeIQ.getModificationDate();
         final List<AttributeNameValue> attributes = onGetTwincodeIQ.getAttributes();
@@ -555,17 +568,22 @@ public class TwincodeInboundServiceImpl extends BaseServiceImpl<BaseService.Serv
             Log.d(LOG_TAG, "onUpdateTwincode iq=" + iq);
         }
 
-        final long requestId = iq.getRequestId();
-        receivedIQ(requestId);
-
-        final UpdateTwincodePendingRequest request;
-        synchronized (this) {
-            request = (UpdateTwincodePendingRequest) mPendingRequests.remove(requestId);
-        }
-        if (request == null) {
+        if (!(iq instanceof OnUpdateTwincodeIQ)) {
             return;
         }
 
+        final long requestId = iq.getRequestId();
+        receivedIQ(requestId);
+
+        final PendingRequest pendingRequest;
+        synchronized (mPendingRequests) {
+            pendingRequest = mPendingRequests.remove(requestId);
+        }
+        if (!(pendingRequest instanceof UpdateTwincodePendingRequest)) {
+            return;
+        }
+
+        final UpdateTwincodePendingRequest request = (UpdateTwincodePendingRequest) pendingRequest;
         final OnUpdateTwincodeIQ onUpdateTwincodeIQ = (OnUpdateTwincodeIQ) iq;
         final long modificationDate = onUpdateTwincodeIQ.getModificationDate();
         final TwincodeInboundImpl twincodeInbound = request.twincodeInbound;
@@ -581,14 +599,15 @@ public class TwincodeInboundServiceImpl extends BaseServiceImpl<BaseService.Serv
         final long requestId = iq.getRequestId();
         receivedIQ(requestId);
 
-        final BindUnbindPendingRequest request;
-        synchronized (this) {
-            request = (BindUnbindPendingRequest) mPendingRequests.remove(requestId);
+        final PendingRequest pendingRequest;
+        synchronized (mPendingRequests) {
+            pendingRequest = mPendingRequests.remove(requestId);
         }
-        if (request == null) {
+        if (!(pendingRequest instanceof BindUnbindPendingRequest)) {
             return;
         }
 
+        final BindUnbindPendingRequest request = (BindUnbindPendingRequest) pendingRequest;
         request.complete.onGet(ErrorCode.SUCCESS, request.twincode.getId());
     }
 
@@ -600,14 +619,15 @@ public class TwincodeInboundServiceImpl extends BaseServiceImpl<BaseService.Serv
         final long requestId = iq.getRequestId();
         receivedIQ(requestId);
 
-        final BindUnbindPendingRequest request;
-        synchronized (this) {
-            request = (BindUnbindPendingRequest) mPendingRequests.remove(requestId);
+        final PendingRequest pendingRequest;
+        synchronized (mPendingRequests) {
+            pendingRequest = mPendingRequests.remove(requestId);
         }
-        if (request == null) {
+        if (!(pendingRequest instanceof BindUnbindPendingRequest)) {
             return;
         }
 
+        final BindUnbindPendingRequest request = (BindUnbindPendingRequest) pendingRequest;
         request.complete.onGet(ErrorCode.SUCCESS, request.twincode.getId());
     }
 

@@ -47,8 +47,45 @@ import java.util.UUID;
  *
  */
 class ObjectStatImpl {
+    // Order in which the stats are serialized and de-serialized (for version 5).
+    // - the call durations AUDIO_CALL_SENT_DURATION, AUDIO_CALL_RECEIVED_DURATION,
+    //   VIDEO_CALL_SENT_DURATION, VIDEO_CALL_RECEIVED_DURATION are now persisted,
+    // - the NB_MESSAGE_SENT entry is no longer written three times.
+    private static final StatType[] serializeOrder_V5 = {
+            StatType.NB_MESSAGE_SENT,
+            StatType.NB_FILE_SENT,
+            StatType.NB_IMAGE_SENT,
+            StatType.NB_VIDEO_SENT,
+            StatType.NB_AUDIO_SENT,
+            StatType.NB_GEOLOCATION_SENT,
+            StatType.NB_TWINCODE_SENT,
+            StatType.NB_POLL_SENT,
+            StatType.NB_CONTACT_SHARE_SENT,
+            StatType.NB_MESSAGE_RECEIVED,
+            StatType.NB_FILE_RECEIVED,
+            StatType.NB_IMAGE_RECEIVED,
+            StatType.NB_VIDEO_RECEIVED,
+            StatType.NB_AUDIO_RECEIVED,
+            StatType.NB_GEOLOCATION_RECEIVED,
+            StatType.NB_TWINCODE_RECEIVED,
+            StatType.NB_POLL_RECEIVED,
+            StatType.NB_CONTACT_SHARE_RECEIVED,
+            StatType.NB_AUDIO_CALL_SENT,
+            StatType.NB_VIDEO_CALL_SENT,
+            StatType.NB_AUDIO_CALL_RECEIVED,
+            StatType.NB_VIDEO_CALL_RECEIVED,
+            StatType.NB_AUDIO_CALL_MISSED,
+            StatType.NB_VIDEO_CALL_MISSED,
+            StatType.AUDIO_CALL_SENT_DURATION,
+            StatType.AUDIO_CALL_RECEIVED_DURATION,
+            StatType.VIDEO_CALL_SENT_DURATION,
+            StatType.VIDEO_CALL_RECEIVED_DURATION
+    };
+
     // Order in which the stats are serialized and de-serialized (for version 4).
     // - new stats NB_POLL_SENT, NB_CONTACT_SHARE_SENT, NB_POLL_RECEIVED, NB_CONTACT_SHARE_RECEIVED,
+    // Note: versions 1 to 4 write the NB_MESSAGE_SENT counter three times (historical mistake kept
+    // for compatibility: the three values are identical and the last one wins when reading).
     private static final StatType[] serializeOrder_V4 = {
             StatType.NB_MESSAGE_SENT,
             StatType.NB_MESSAGE_SENT,
@@ -152,10 +189,76 @@ class ObjectStatImpl {
             StatType.NB_VIDEO_CALL_MISSED
     };
     static final UUID SCHEMA_ID = UUID.fromString("859eee5f-8fb4-44a2-acf2-e14d3c12c160");
+    static final int SCHEMA_VERSION_5 = 5;
     static final int SCHEMA_VERSION_4 = 4;
     static final int SCHEMA_VERSION_3 = 3;
     static final int SCHEMA_VERSION_2 = 2;
     static final int SCHEMA_VERSION_1 = 1;
+
+    static class ObjectStatImplSerializer_5 extends Serializer {
+
+        ObjectStatImplSerializer_5() {
+
+            super(SCHEMA_ID, SCHEMA_VERSION_5, ObjectStatImpl.class);
+        }
+
+        @Override
+        public void serialize(@NonNull SerializerFactory serializerFactory, @NonNull Encoder encoder, @NonNull Object object) throws SerializerException {
+
+            if (!(object instanceof ObjectStatImpl)) {
+                throw new SerializerException("Invalid object to serialize");
+            }
+
+            encoder.writeUUID(schemaId);
+            encoder.writeInt(schemaVersion);
+
+            final ObjectStatImpl stats = (ObjectStatImpl) object;
+            // The counters are updated from the twinlife executor while the serialization
+            // can run from another thread: take a consistent snapshot of the stats.
+            synchronized (stats) {
+                encoder.writeDouble(stats.mScore);
+                encoder.writeDouble(stats.mScale);
+                encoder.writeDouble(stats.mPoints);
+                encoder.writeLong(stats.mLastMessageDate);
+
+                for (StatType kind : serializeOrder_V5) {
+                    encoder.writeLong(stats.mStatCounters[kind.ordinal()]);
+                }
+
+                for (StatType kind : serializeOrder_V5) {
+                    encoder.writeLong(stats.mReferenceCounters[kind.ordinal()]);
+                }
+            }
+        }
+
+        @Override
+        @NonNull
+        public Object deserialize(@NonNull SerializerFactory serializerFactory, @NonNull Decoder decoder) throws SerializerException {
+            throw new SerializerException("Trying to serialize using a wrong serializer version");
+        }
+
+        @NonNull
+        public Object deserialize(long databaseId, @NonNull Decoder decoder) throws SerializerException {
+
+            double score = decoder.readDouble();
+            double scale = decoder.readDouble();
+            double points = decoder.readDouble();
+            long lastMessageDate = decoder.readLong();
+
+            long[] statCounters = new long[StatType.values().length];
+            for (StatType kind : serializeOrder_V5) {
+                statCounters[kind.ordinal()] = decoder.readLong();
+            }
+
+            long[] referenceCounters = new long[StatType.values().length];
+            for (StatType kind : serializeOrder_V5) {
+                referenceCounters[kind.ordinal()] = decoder.readLong();
+            }
+
+            return new ObjectStatImpl(databaseId, score, scale, points, statCounters, referenceCounters, lastMessageDate);
+        }
+    }
+    static final ObjectStatImplSerializer_5 SERIALIZER_5 = new ObjectStatImplSerializer_5();
 
     static class ObjectStatImplSerializer_4 extends Serializer {
 
@@ -167,22 +270,7 @@ class ObjectStatImpl {
         @Override
         public void serialize(@NonNull SerializerFactory serializerFactory, @NonNull Encoder encoder, @NonNull Object object) throws SerializerException {
 
-            encoder.writeUUID(schemaId);
-            encoder.writeInt(schemaVersion);
-
-            ObjectStatImpl stats = (ObjectStatImpl) object;
-            encoder.writeDouble(stats.mScore);
-            encoder.writeDouble(stats.mScale);
-            encoder.writeDouble(stats.mPoints);
-            encoder.writeLong(stats.mLastMessageDate);
-
-            for (StatType kind : serializeOrder_V4) {
-                encoder.writeLong(stats.mStatCounters[kind.ordinal()]);
-            }
-
-            for (StatType kind : serializeOrder_V4) {
-                encoder.writeLong(stats.mReferenceCounters[kind.ordinal()]);
-            }
+            throw new SerializerException("Trying to serialize using a wrong serializer version");
         }
 
         @Override
@@ -345,6 +433,7 @@ class ObjectStatImpl {
     private final long[] mStatCounters;
     @NonNull
     private final long[] mReferenceCounters;
+    @Nullable
     private UUID mObjectSchemaId;
     private double mScore;
     private double mScale;
@@ -379,22 +468,23 @@ class ObjectStatImpl {
         return mDatabaseId;
     }
 
-    UUID getObjectSchemaId() {
+    @Nullable
+    synchronized UUID getObjectSchemaId() {
 
         return mObjectSchemaId;
     }
 
-    void setObjectSchemaId(UUID schemaId) {
+    synchronized void setObjectSchemaId(@Nullable UUID schemaId) {
 
         mObjectSchemaId = schemaId;
     }
 
-    double getScore() {
+    synchronized double getScore() {
 
         return mScore;
     }
 
-    long getLastMessageDate() {
+    synchronized long getLastMessageDate() {
 
         return mLastMessageDate;
     }
@@ -403,12 +493,12 @@ class ObjectStatImpl {
     // Package specific Methods
     //
 
-    double getScale() {
+    synchronized double getScale() {
 
         return mScale;
     }
 
-    boolean needReport() {
+    synchronized boolean needReport() {
 
         for (int i = 0; i < mStatCounters.length; i++) {
             if (mStatCounters[i] != mReferenceCounters[i]) {
@@ -418,7 +508,7 @@ class ObjectStatImpl {
         return false;
     }
 
-    boolean checkpoint() {
+    synchronized boolean checkpoint() {
 
         boolean result = false;
         for (int i = 0; i < mStatCounters.length; i++) {
@@ -430,7 +520,8 @@ class ObjectStatImpl {
         return result;
     }
 
-    long[] getDiff() {
+    @NonNull
+    synchronized long[] getDiff() {
 
         long[] result = new long[StatType.values().length];
 
@@ -440,7 +531,7 @@ class ObjectStatImpl {
         return result;
     }
 
-    boolean updateScore(double scale) {
+    synchronized boolean updateScore(double scale) {
 
         double oldScore = mScore;
         mScore = mScore * scale + mPoints;
@@ -449,7 +540,7 @@ class ObjectStatImpl {
         return oldScore != mScore;
     }
 
-    void increment(StatType kind, @Nullable RepositoryService.Weight[] weights) {
+    synchronized void increment(@NonNull StatType kind, @Nullable RepositoryService.Weight[] weights) {
 
         mStatCounters[kind.ordinal()]++;
         mLastMessageDate = System.currentTimeMillis();
@@ -462,7 +553,7 @@ class ObjectStatImpl {
         }
     }
 
-    void update(StatType kind, @Nullable RepositoryService.Weight[] weights, long value) {
+    synchronized void update(@NonNull StatType kind, @Nullable RepositoryService.Weight[] weights, long value) {
 
         switch (kind) {
             case AUDIO_CALL_SENT_DURATION:
@@ -491,12 +582,12 @@ class ObjectStatImpl {
         }
     }
 
+    @Override
     @NonNull
-    public String toString() {
+    public synchronized String toString() {
 
         StringBuilder stringBuilder = new StringBuilder();
-        stringBuilder.append("\n");
-        stringBuilder.append("ObjectStatImpl: [");
+        stringBuilder.append("ObjectStatImpl[");
         boolean needSep = false;
         for (long v : mStatCounters) {
             if (needSep) {

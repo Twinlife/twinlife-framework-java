@@ -17,6 +17,7 @@ import org.twinlife.twinlife.BackupService;
 import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.backup.BackupHandler;
 import org.twinlife.twinlife.backup.BackupHeaderInfo;
+import org.twinlife.twinlife.backup.BackupSnapshot;
 import org.twinlife.twinlife.backup.VerifyResult;
 import org.twinlife.twinlife.util.BinaryDecoder;
 import org.twinlife.twinlife.util.BinaryEncoder;
@@ -69,7 +70,8 @@ public class BackupHeaderHandler extends BackupHandler<BackupHeaderInfo> {
         mRestorers.put(BackupHeaderRestorerV2.VERSION, new BackupHeaderRestorerV2());
     }
 
-    public void backup(@NonNull BinaryEncoder encoder) throws SerializerException {
+    @Override
+    public void backup(@NonNull BinaryEncoder encoder, @NonNull BackupSnapshot snapshot) throws SerializerException {
         if (DEBUG) {
             Log.d(LOG_TAG, "backup: encoder=" + encoder);
         }

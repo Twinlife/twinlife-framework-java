@@ -49,6 +49,8 @@ public interface RepositoryObject extends DatabaseObject {
      */
     boolean canCreateP2P();
 
+    long getCreationDate();
+
     long getModificationDate();
 
     @Nullable

@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2023-2024 twinlife SA.
+ *  Copyright (c) 2023-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -23,6 +23,7 @@ public class Tables {
     public static final String TWINCODE_KEYS = "twincodeKeys";
     public static final String SECRET_KEYS = "secretKeys";
     public static final String REPOSITORY = "repository";
+    public static final String REPOSITORY_CONTENT = "repositoryContent";
     public static final String NOTIFICATION = "notification";
     public static final String CONVERSATION = "conversation";
     public static final String OPERATION = "operation";
@@ -32,6 +33,8 @@ public class Tables {
     public static final String SEQUENCE = "sequence";
     public static final String IMAGE = "image";
     public static final String SEQUENCE_ID = "sequenceId";
+    public static final String KRED_TRANSACTION = "kredTransaction";
+    public static final String KRED_NOTE = "kredNote";
 
     @Nullable
     static String getTable(@NonNull DatabaseTable kind) {
@@ -50,6 +53,9 @@ public class Tables {
 
             case TABLE_REPOSITORY_OBJECT:
                 return REPOSITORY;
+
+            case TABLE_REPOSITORY_CONTENT:
+                return REPOSITORY_CONTENT;
 
             case TABLE_NOTIFICATION:
                 return NOTIFICATION;
@@ -74,6 +80,12 @@ public class Tables {
 
             case SEQUENCE:
                 return SEQUENCE_ID;
+
+            case TABLE_KRED_TRANSACTION:
+                return KRED_TRANSACTION;
+
+            case TABLE_KRED_NOTE:
+                return KRED_NOTE;
         }
         return null;
     }

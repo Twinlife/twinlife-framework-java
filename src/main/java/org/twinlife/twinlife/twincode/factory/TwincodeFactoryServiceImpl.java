@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2013-2024 twinlife SA.
+ *  Copyright (c) 2013-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -33,6 +33,7 @@ import org.twinlife.twinlife.twincode.outbound.TwincodeOutboundImpl;
 import org.twinlife.twinlife.util.BinaryErrorPacketIQ;
 import org.twinlife.twinlife.util.BinaryPacketIQ;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.UUID;
@@ -244,7 +245,20 @@ public class TwincodeFactoryServiceImpl extends BaseServiceImpl<TwincodeFactoryS
                 // Update the twincode outbound with the attributes after the creation
                 // so that these attributes are signed.
                 mTwincodeOutboundService.updateTwincode(twincodeOutbound, createPendingRequest.outboundAttributes, null,
-                        (ErrorCode errorCode, TwincodeOutbound twincodeOutbound2) -> createPendingRequest.complete.onGet(errorCode, twincodeFactoryImpl));
+                        (ErrorCode errorCode, TwincodeOutbound twincodeOutbound2) -> {
+                            if (errorCode == ErrorCode.SUCCESS) {
+                                createPendingRequest.complete.onGet(ErrorCode.SUCCESS, twincodeFactoryImpl);
+                                return;
+                            }
+
+                            // The signed attributes were not accepted: the twincode is not usable.  Remove it from
+                            // the server and from the local database so that the caller does not get an error
+                            // together with a twincode that was in fact created.
+                            deleteTwincode(factoryId, (ErrorCode deleteErrorCode, UUID deletedFactoryId) -> {
+                                removeTwincode(factoryId);
+                                createPendingRequest.complete.onGet(errorCode, null);
+                            });
+                        });
             } else {
                 createPendingRequest.complete.onGet(ErrorCode.SUCCESS, twincodeFactoryImpl);
             }
@@ -282,25 +296,29 @@ public class TwincodeFactoryServiceImpl extends BaseServiceImpl<TwincodeFactoryS
         }
 
         try (Transaction transaction = mDatabaseService.newTransaction()) {
-
-            try (DatabaseCursor cursor = mDatabaseService.rawQuery("SELECT ti.id, ti.twincodeId, twout.id, twout.twincodeId"
-                    + " FROM twincodeInbound AS ti "
-                    + " LEFT JOIN twincodeOutbound AS twout ON ti.twincodeOutbound = twout.id"
+            final List<Long> twincodeOutboundIds = new ArrayList<>();
+            try (DatabaseCursor cursor = mDatabaseService.rawQuery("SELECT ti.id, ti.twincodeId, ti.twincodeOutbound"
+                    + " FROM twincodeInbound AS ti"
                     + " WHERE ti.factoryId=?", new String[] {
                     twincodeFactoryId.toString()
             })) {
                 while (cursor.moveToNext()) {
-                    long inboundId = cursor.getLong(0);
+                    final long inboundId = cursor.getLong(0);
+                    final UUID twincodeInboundId = cursor.getUUID(1);
                     transaction.deleteWithId(Tables.TWINCODE_INBOUND, inboundId);
-                    UUID twincodeInboundId = cursor.getUUID(1);
                     mDatabaseService.evictCacheWithObjectId(twincodeInboundId);
+                    if (!cursor.isNull(2)) {
+                        twincodeOutboundIds.add(cursor.getLong(2));
+                    }
+                }
+            }
 
-                    long outboundId = cursor.getLong(2);
-                    UUID twincodeOutboundId = cursor.getUUID(3);
-                    transaction.deleteWithId(Tables.TWINCODE_KEYS, outboundId);
-                    transaction.deleteWithId(Tables.SECRET_KEYS, outboundId);
-                    transaction.deleteWithId(Tables.TWINCODE_OUTBOUND, outboundId);
-                    mDatabaseService.evictCacheWithObjectId(twincodeOutboundId);
+            // Delete the twincode outbound with its keys, secrets and cached avatar: same cleanup as the
+            // TwincodeOutboundService so that both deletion paths stay consistent.
+            for (Long twincodeOutboundId : twincodeOutboundIds) {
+                final TwincodeOutbound twincodeOutbound = mDatabaseService.loadTwincodeOutbound(twincodeOutboundId);
+                if (twincodeOutbound != null) {
+                    transaction.deleteTwincode(twincodeOutbound);
                 }
             }
             transaction.commit();
@@ -335,7 +353,12 @@ public class TwincodeFactoryServiceImpl extends BaseServiceImpl<TwincodeFactoryS
         } else if (request instanceof DeletePendingRequest) {
             final DeletePendingRequest deletePendingRequest = (DeletePendingRequest) request;
 
-            removeTwincode(deletePendingRequest.factoryId);
+            // The server does not know the twincode anymore: remove the local copy.  For other errors
+            // (offline, timeout, ...) the server still has the twincode: keep the local copy so that
+            // the caller can retry the deletion later instead of leaving an orphan on the server.
+            if (iq.getErrorCode() == ErrorCode.ITEM_NOT_FOUND) {
+                removeTwincode(deletePendingRequest.factoryId);
+            }
             deletePendingRequest.complete.onGet(iq.getErrorCode(), null);
         }
     }

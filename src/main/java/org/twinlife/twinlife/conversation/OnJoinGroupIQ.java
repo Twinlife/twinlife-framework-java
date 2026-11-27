@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2024 twinlife SA.
+ *  Copyright (c) 2024-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -15,6 +15,7 @@ import org.twinlife.twinlife.BuildConfig;
 import org.twinlife.twinlife.CryptoService;
 import org.twinlife.twinlife.Decoder;
 import org.twinlife.twinlife.Encoder;
+import org.twinlife.twinlife.SecureRoster;
 import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.SerializerFactory;
 import org.twinlife.twinlife.crypto.SignatureInfoIQ;
@@ -192,7 +193,7 @@ class OnJoinGroupIQ extends BinaryPacketIQ {
                 if (onJoinGroupIQ.members == null) {
                     encoder.writeInt(0);
                 } else {
-                    encoder.writeInt(onJoinGroupIQ.members.size());
+                    encoder.writeLength(onJoinGroupIQ.members.size(), SecureRoster.MAX_MEMBER_COUNT);
                     for (MemberInfo member : onJoinGroupIQ.members) {
                         encoder.writeUUID(member.memberTwincodeId);
                         encoder.writeLong(member.permissions);
@@ -225,7 +226,7 @@ class OnJoinGroupIQ extends BinaryPacketIQ {
                 secret = decoder.readOptionalBytes(null);
                 inviterSalt = decoder.readOptionalString();
                 inviterSignature = decoder.readOptionalString();
-                int count = decoder.readInt();
+                int count = decoder.readLength(SecureRoster.MAX_MEMBER_COUNT);
                 if (count == 0) {
                     members = null;
                 } else {

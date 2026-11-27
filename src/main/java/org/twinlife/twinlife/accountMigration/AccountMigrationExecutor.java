@@ -21,13 +21,13 @@ import org.twinlife.twinlife.ConfigurationService.SecuredConfiguration;
 import org.twinlife.twinlife.AccountMigrationService;
 import org.twinlife.twinlife.AccountMigrationService.State;
 import org.twinlife.twinlife.AccountMigrationService.ErrorCode;
+import org.twinlife.twinlife.DatabaseService;
 import org.twinlife.twinlife.PeerConnectionService.StatType;
 import org.twinlife.twinlife.TerminateReason;
 import org.twinlife.twinlife.Serializer;
 import org.twinlife.twinlife.SerializerFactory;
 import org.twinlife.twinlife.Twinlife;
 import org.twinlife.twinlife.TwinlifeImpl;
-import org.twinlife.twinlife.database.DatabaseServiceImpl;
 import org.twinlife.twinlife.util.BinaryDecoder;
 import org.twinlife.twinlife.util.BinaryPacketIQ;
 import org.twinlife.twinlife.util.FileInfoImpl;
@@ -206,7 +206,7 @@ class AccountMigrationExecutor extends PeerConnectionObserver {
     private final UUID mAccountMigrationId;
     @NonNull
     private final File mDatabaseFile;
-    @NonNull
+
     private final File mSnapshotFile;
     private int mFileIndex = FIRST_FILE_INDEX;
     private long mMaxFileSize = Long.MAX_VALUE;
@@ -256,7 +256,7 @@ class AccountMigrationExecutor extends PeerConnectionObserver {
 
     AccountMigrationExecutor(@NonNull TwinlifeImpl twinlifeImpl,
                              @NonNull AccountMigrationServiceImpl accountMigrationService,
-                             @NonNull DatabaseServiceImpl database,
+                             @NonNull DatabaseService database,
                              @NonNull UUID accountMigrationId, @NonNull String peerId,
                              @NonNull File rootDirectory) {
         super(twinlifeImpl, peerId);

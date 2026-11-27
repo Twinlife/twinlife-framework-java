@@ -21,8 +21,8 @@ import java.util.UUID;
 
 /**
  * Base IQ for secure roster operation. This IQ is used as is to:
- * - List members of a secure roster (schemaId "8da99a60-25e5-49f6-acc9-93c28c1d3314"),
  * - Delete a secure roster (schemaId "1ddcdf5c-c810-4b04-bbdb-4b9f14d41483")
+ * It is also used as a base class for other specific secure roster operations.
  *
  * Schema version 1
  *  Date: 2026/03/25
@@ -102,7 +102,7 @@ class SecureRosterIQ extends BinaryPacketIQ {
 
         if (BuildConfig.ENABLE_DUMP) {
             StringBuilder stringBuilder = new StringBuilder();
-            stringBuilder.append("RosterIQ[");
+            stringBuilder.append("SecureRosterIQ[");
             appendTo(stringBuilder);
             stringBuilder.append("]");
 

@@ -30,18 +30,15 @@
 
 package org.twinlife.twinlife.conversation;
 
-import android.graphics.Bitmap;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import org.twinlife.twinlife.AndroidImageTools;
+import org.twinlife.twinlife.ConversationService;
 import org.twinlife.twinlife.DatabaseIdentifier;
 import org.twinlife.twinlife.ErrorCode;
 import org.twinlife.twinlife.BuildConfig;
-import org.twinlife.twinlife.ImageId;
-import org.twinlife.twinlife.ImageService;
 import org.twinlife.twinlife.PeerConnectionService;
 import org.twinlife.twinlife.SerializerException;
 
@@ -56,7 +53,7 @@ class PushContactShareOperation extends Operation {
     private volatile ContactShareDescriptorImpl mContactShareDescriptorImpl;
 
     @Nullable
-    private volatile byte[] mAvatar;
+    private final byte[] mAvatar;
 
     PushContactShareOperation(@NonNull ConversationImpl conversationImpl,
                               @NonNull ContactShareDescriptorImpl contactShareDescriptor, @NonNull byte[] avatar) {
@@ -118,6 +115,19 @@ class PushContactShareOperation extends Operation {
             // Peer doesn't support contact sharing.
             return connection.operationNotSupported(contactShareDescriptor);
         }
+    }
+
+    /**
+     * The operation expired, check if the descriptor must be updated.
+     * @param descriptor the descriptor associated with the operation.
+     * @return true if the descriptor must have its sent date marked with a failure.
+     */
+    public boolean expire(@NonNull ConversationService.Descriptor descriptor) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "expire: descriptor=" + descriptor);
+        }
+
+        return true;
     }
 
     //

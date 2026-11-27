@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2020-2025 twinlife SA.
+ *  Copyright (c) 2020-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -24,12 +24,18 @@ public class ImageInfo {
         NEED_FETCH  // Image must be queried from the server.
     }
 
+    @Nullable
     public final UUID imageId;
+    // The thumbnail data (or the image SHAs when loaded by the crypto service).
+    @Nullable
     public final byte[] data;
+    @Nullable
     public final Status status;
+    // For a copied image, the public ID of the original image that holds the image content.
+    @Nullable
     public final UUID copiedImageId;
 
-    public ImageInfo(@Nullable UUID imageId, Status status, byte[] thumbnail, @Nullable UUID copiedImageId) {
+    public ImageInfo(@Nullable UUID imageId, @Nullable Status status, @Nullable byte[] thumbnail, @Nullable UUID copiedImageId) {
         this.imageId = imageId;
         this.status = status;
         this.data = thumbnail;

@@ -18,6 +18,7 @@ import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.TwincodeInbound;
 import org.twinlife.twinlife.TwincodeOutbound;
 import org.twinlife.twinlife.backup.BackupHandler;
+import org.twinlife.twinlife.backup.BackupSnapshot;
 import org.twinlife.twinlife.backup.VerifyResult;
 import org.twinlife.twinlife.twincode.inbound.TwincodeInboundImpl;
 import org.twinlife.twinlife.twincode.inbound.TwincodeInboundServiceImpl;
@@ -55,11 +56,11 @@ public class TwincodeInboundHandler extends BackupHandler<TwincodeInbound> {
     }
 
     @Override
-    public void backup(@NonNull BinaryEncoder encoder) throws SerializerException {
+    public void backup(@NonNull BinaryEncoder encoder, @NonNull BackupSnapshot snapshot) throws SerializerException {
         if (DEBUG) {
             Log.d(LOG_TAG, "backup: encoder=" + encoder);
         }
-        List<TwincodeInbound> localTwincodes = mTwincodeInboundService.getLocalTwincodes();
+        List<TwincodeInbound> localTwincodes = snapshot.getTwincodeInbounds();
 
         for (TwincodeInbound twincodeInbound : localTwincodes) {
             encoder.writeUUID(SCHEMA_ID);

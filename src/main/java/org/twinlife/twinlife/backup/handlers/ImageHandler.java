@@ -19,6 +19,7 @@ import org.twinlife.twinlife.ExportedImageId;
 import org.twinlife.twinlife.ImageId;
 import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.backup.BackupHandler;
+import org.twinlife.twinlife.backup.BackupSnapshot;
 import org.twinlife.twinlife.backup.VerifyResult;
 import org.twinlife.twinlife.image.ImageInfo;
 import org.twinlife.twinlife.image.ImageServiceImpl;
@@ -57,20 +58,20 @@ public class ImageHandler extends BackupHandler<ImageInfo> {
     }
 
     @Override
-    public void backup(@NonNull BinaryEncoder encoder) throws SerializerException {
+    public void backup(@NonNull BinaryEncoder encoder, @NonNull BackupSnapshot snapshot) throws SerializerException {
         if (DEBUG) {
             Log.d(LOG_TAG, "backup: encoder=" + encoder);
         }
 
-        for (ImageId imageId : mImageService.getLocalImageInfos()) {
-            ImageInfo imageInfo = mImageService.getImageInfo(imageId);
+        for (ImageId imageId : snapshot.getImageIds()) {
+            ImageInfo imageInfo = snapshot.getImageInfo(imageId);
 
             if (imageInfo == null || imageInfo.imageId == null) {
                 Log.w(LOG_TAG, "Invalid imageInfo for imageId " + imageId);
                 continue;
             }
 
-            byte[] normalImageData = mImageService.getLocalImageData(imageId);
+            byte[] normalImageData = snapshot.getImageData(imageInfo);
 
             encoder.writeUUID(SCHEMA_ID);
             encoder.writeInt(SCHEMA_VERSION);

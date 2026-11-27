@@ -17,6 +17,7 @@ import org.twinlife.twinlife.BackupService;
 import org.twinlife.twinlife.BackupService.BackupState;
 import org.twinlife.twinlife.BuildConfig;
 import org.twinlife.twinlife.ErrorCode;
+import org.twinlife.twinlife.RepositoryObject;
 import org.twinlife.twinlife.TwinlifeImpl;
 import org.twinlife.twinlife.account.DerivedServerKeyInfo;
 import org.twinlife.twinlife.backup.handlers.AccountSecuredConfigurationHandler;
@@ -49,6 +50,7 @@ public class BackupExecutor {
     private static final boolean DEBUG = false;
 
     private static final int SALT_LENGTH = 64;
+    private static final String BACKUP_FILE_PREFIX = "backup-";
 
     private final ExecutorService mExecutor = Executors.newSingleThreadExecutor(r -> new Thread(r, "backupThread"));
 
@@ -110,6 +112,24 @@ public class BackupExecutor {
             Log.d(LOG_TAG, "internalStartBackup");
         }
 
+        // Check we have at least one object/twincode pair to backup.
+        // No point creating an empty backup, and RestoreExecutor will reject it.
+        // Check before the key is generated because this registers the backup on the server.
+        boolean hasTwincodeObject = false;
+        for (RepositoryObject object : mTwinlifeImpl.getRepositoryServiceImpl().getLocalObjects(mSupportedSchemaIds)) {
+            if (object.getTwincodeOutbound() != null) {
+                hasTwincodeObject = true;
+                break;
+            }
+        }
+        if (!hasTwincodeObject) {
+            Log.e(LOG_TAG, "No object with a twincode: nothing to backup");
+            handleError(BackupService.ErrorCode.EMPTY_DATABASE, ErrorCode.BAD_REQUEST);
+            return;
+        }
+
+
+
         mBackupState = BackupState.GENERATE_KEY;
         mBackupService.onBackupStateChange(mBackupId, mBackupState);
 
@@ -132,17 +152,36 @@ public class BackupExecutor {
         mBackupState = BackupState.CREATE_FILE;
         mBackupService.onBackupStateChange(mBackupId, mBackupState);
 
-        if (mBackupFile == null) {
+        final File backupFile = mBackupFile;
+        if (backupFile == null) {
             handleError(BackupService.ErrorCode.INVALID_FILE, ErrorCode.FILE_NOT_FOUND);
             return;
         }
 
+        final BackupSnapshot snapshot = BackupSnapshot.create(mTwinlifeImpl);
+        if (snapshot == null) {
+            handleError(BackupService.ErrorCode.NO_SPACE_LEFT, ErrorCode.NO_STORAGE_SPACE);
+            return;
+        }
+
+        try {
+            writeBackup(backupFile, snapshot, derivedServerKey);
+        } finally {
+            snapshot.close();
+        }
+    }
+
+    private void writeBackup(@NonNull File backupFile, @NonNull BackupSnapshot snapshot, @NonNull DerivedServerKeyInfo derivedServerKey) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "writeBackup: backupFile=" + backupFile);
+        }
+
         //noinspection IOStreamConstructor (needs SDK 26)
-        try (OutputStream outputStream = new FileOutputStream(mBackupFile)) {
+        try (OutputStream outputStream = new FileOutputStream(backupFile)) {
             BinaryEncoder encoder = new BinaryEncoder(outputStream);
 
             for (BackupHandler<?> handler : mUnencryptedHandlers) {
-                handler.backup(encoder);
+                handler.backup(encoder, snapshot);
             }
 
             try (OutputStream encryptedOutputStream = mTwinlifeImpl.getCryptoService().wrapCryptoOutputStream(outputStream, derivedServerKey.derivedServerKey)) {
@@ -155,7 +194,7 @@ public class BackupExecutor {
 
                 encoder = new BinaryEncoder(encryptedOutputStream);
                 for (BackupHandler<?> handler : mEncryptedHandlers) {
-                    handler.backup(encoder);
+                    handler.backup(encoder, snapshot);
                     Map<UUID, Integer> stats = handler.getStats();
                     if (stats != null) {
                         mStats.putAll(stats);
@@ -168,11 +207,17 @@ public class BackupExecutor {
             return;
         }
 
-        if (DEBUG) {
-            Log.d(LOG_TAG, "backup done, file: " + mBackupFile.getAbsolutePath());
+        // A database error was reported while reading the snapshot: the backup is not complete.
+        if (snapshot.hasError()) {
+            handleError(BackupService.ErrorCode.IO_ERROR, ErrorCode.DATABASE_ERROR);
+            return;
         }
 
-        mBackupService.onTerminateBackup(mBackupId, mBackupFile.getAbsolutePath(), mStats);
+        if (DEBUG) {
+            Log.d(LOG_TAG, "backup done, file: " + backupFile.getAbsolutePath());
+        }
+
+        mBackupService.onTerminateBackup(mBackupId, backupFile.getAbsolutePath(), mStats);
         mExecutor.shutdown();
     }
 
@@ -190,15 +235,43 @@ public class BackupExecutor {
         mEncryptedHandlers.add(new RepositoryObjectHandler(mTwinlifeImpl.getRepositoryServiceImpl(), mSupportedSchemaIds));
     }
 
+    /**
+     * Delete the backup files left in the cache directory by previous backups.  The file is not deleted
+     * when the success screen is closed because an application the file was shared with may still have
+     * to read it, so the cleanup happens at the next backup and at the next application start.
+     *
+     * @param twinlifeImpl the twinlife implementation.
+     */
+    static void deleteBackupFiles(@NonNull TwinlifeImpl twinlifeImpl) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "deleteBackupFiles");
+        }
+
+        final File[] files = twinlifeImpl.getCacheDir().listFiles();
+        if (files == null) {
+            return;
+        }
+
+        final String suffix = "." + BuildConfig.BACKUP_EXTENSION;
+        for (File file : files) {
+            final String name = file.getName();
+            if (file.isFile() && name.startsWith(BACKUP_FILE_PREFIX) && name.endsWith(suffix)) {
+                Utils.deleteFile(LOG_TAG, file);
+            }
+        }
+    }
+
     private boolean createBackupFile() {
         if (DEBUG) {
             Log.d(LOG_TAG, "createBackupFile");
         }
 
+        deleteBackupFiles(mTwinlifeImpl);
+
         String shortUUID = mBackupId.toString().length() >= 8  ? mBackupId.toString().substring(0, 8) : mBackupId.toString();
 
         SimpleDateFormat simpleDateFormat = new SimpleDateFormat("yyyy-MM-dd", Locale.getDefault());
-        String fileName = "backup-" + shortUUID + "-" + simpleDateFormat.format(new Date()) + "." + BuildConfig.BACKUP_EXTENSION;
+        String fileName = BACKUP_FILE_PREFIX + shortUUID + "-" + simpleDateFormat.format(new Date()) + "." + BuildConfig.BACKUP_EXTENSION;
         mBackupFile = new File(mTwinlifeImpl.getCacheDir(), fileName);
 
         if (mBackupFile.exists()) {

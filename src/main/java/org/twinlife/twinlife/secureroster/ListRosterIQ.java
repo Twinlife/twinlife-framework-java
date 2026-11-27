@@ -32,9 +32,9 @@ import java.util.UUID;
  *  "name":"ListRosterIQ",
  *  "namespace":"org.twinlife.schemas.secureroster",
  *  "super":"org.twinlife.schemas.SecureRosterIQ"
- *  "fields": {
+ *  "fields": [
  *     {"name":"minimumCreationTime", "type":"long"},
- *  }
+ *  ]
  * }
  * </pre>
  */

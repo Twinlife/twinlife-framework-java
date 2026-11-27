@@ -21,6 +21,7 @@ import org.twinlife.twinlife.ErrorCode;
 import org.twinlife.twinlife.ImageId;
 import org.twinlife.twinlife.ImageService;
 import org.twinlife.twinlife.PeerConnectionService;
+import org.twinlife.twinlife.Permission;
 import org.twinlife.twinlife.SerializerFactory;
 import org.twinlife.twinlife.TwinlifeImpl;
 import org.twinlife.twinlife.crypto.SignatureInfoIQ;
@@ -169,6 +170,16 @@ public class ConversationConnection {
         return mConversation;
     }
 
+    public boolean hasPermission(Permission p) {
+
+        return mConversation.hasPermission(p);
+    }
+
+    public int getDeviceState() {
+
+        return mConversationService.getDeviceState(this);
+    }
+
     public long newRequestId() {
 
         return mTwinlifeImpl.newRequestId();
@@ -259,7 +270,7 @@ public class ConversationConnection {
      * Methods used by the Operation classes for the implementation of execute().
      */
 
-    @Nullable
+    @NonNull
     public File getFilesDir() {
 
         return mTwinlifeImpl.getFilesDir();
@@ -360,7 +371,7 @@ public class ConversationConnection {
         return mPeerTimeCorrection;
     }
 
-    long getAdjustedTime(long timestamp) {
+    public long getAdjustedTime(long timestamp) {
 
         if (timestamp <= 0) {
             return timestamp;
@@ -726,7 +737,7 @@ public class ConversationConnection {
         return mPeerDeviceState;
     }
 
-    void setPeerDeviceState(int deviceState) {
+    public void setPeerDeviceState(int deviceState) {
 
         mPeerDeviceState = (deviceState & DEVICE_STATE_MASK) | DEVICE_STATE_VALID;
     }
@@ -760,7 +771,7 @@ public class ConversationConnection {
      * @return the data chunk to send ot null.
      */
     @Nullable
-    byte[] readChunk(@Nullable File filesDir, @NonNull FileDescriptorImpl fileDescriptorImpl, long chunkStart, int chunkSize) {
+    byte[] readChunk(@NonNull File filesDir, @NonNull FileDescriptorImpl fileDescriptorImpl, long chunkStart, int chunkSize) {
         if (DEBUG) {
             Log.d(LOG_TAG, "readChunk: fileDescriptorImpl=" + fileDescriptorImpl + " chunkStart=" + chunkStart + " chunkSize=" + chunkSize);
         }
@@ -773,11 +784,6 @@ public class ConversationConnection {
 
             SendingFileInfo sendingFileInfo = mSendingFiles.get(path);
             if (sendingFileInfo == null) {
-
-                if (filesDir == null) {
-
-                    return null;
-                }
 
                 File file = new File(filesDir, path);
                 FileInfoImpl fileInfo = new FileInfoImpl(1, path, fileDescriptorImpl.getLength(), 0);
@@ -819,7 +825,7 @@ public class ConversationConnection {
         }
     }
 
-    long writeChunk(@Nullable File filesDir, @NonNull FileDescriptorImpl fileDescriptorImpl, long chunkStart, @Nullable byte[] chunk) {
+    long writeChunk(@NonNull File filesDir, @NonNull FileDescriptorImpl fileDescriptorImpl, long chunkStart, @Nullable byte[] chunk) {
         if (DEBUG) {
             Log.d(LOG_TAG, "writeChunk: fileDescriptorImpl=" + fileDescriptorImpl + " chunkStart=" + chunkStart + " chunk=" + Arrays.toString(chunk));
         }
@@ -832,11 +838,6 @@ public class ConversationConnection {
 
             ReceivingFileInfo receivingFileInfo = mReceivingFiles.get(path);
             if (receivingFileInfo == null) {
-
-                if (filesDir == null) {
-
-                    return -1;
-                }
 
                 File file = new File(filesDir, path);
                 FileInfoImpl fileInfo = new FileInfoImpl(1, path, fileDescriptorImpl.getLength(), 0);

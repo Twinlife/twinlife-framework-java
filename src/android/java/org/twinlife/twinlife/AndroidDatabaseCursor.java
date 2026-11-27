@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2022-2023 twinlife SA.
+ *  Copyright (c) 2022-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -12,6 +12,7 @@ import androidx.annotation.NonNull;
 
 import net.sqlcipher.Cursor;
 import net.sqlcipher.SQLException;
+import net.sqlcipher.database.SQLiteDatabaseCorruptException;
 import net.sqlcipher.database.SQLiteDiskIOException;
 import net.sqlcipher.database.SQLiteFullException;
 
@@ -219,21 +220,13 @@ public class AndroidDatabaseCursor implements DatabaseCursor {
     private void raiseException(@NonNull SQLException exception) throws DatabaseException {
 
         if (exception instanceof SQLiteFullException) {
-            throw new DatabaseException(exception.getMessage()) {
-                @Override
-                public boolean isDatabaseFull() {
-                    return true;
-                }
-            };
+            throw new DatabaseException(exception.getMessage(), ErrorCode.NO_STORAGE_SPACE);
         } else if (exception instanceof SQLiteDiskIOException) {
-            throw new DatabaseException(exception.getMessage()) {
-                @Override
-                public boolean isDiskError() {
-                    return true;
-                }
-            };
+            throw new DatabaseException(exception.getMessage(), ErrorCode.DATABASE_ERROR);
+        } else if (exception instanceof SQLiteDatabaseCorruptException) {
+            throw new DatabaseException(exception, ErrorCode.DATABASE_CORRUPTION);
         } else {
-            throw new DatabaseException(exception.getMessage());
+            throw new DatabaseException(exception.getMessage(), ErrorCode.LIBRARY_ERROR);
         }
     }
 }

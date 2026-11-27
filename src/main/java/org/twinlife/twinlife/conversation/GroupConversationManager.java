@@ -44,6 +44,7 @@ import org.twinlife.twinlife.util.Utils;
 
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -505,7 +506,7 @@ class GroupConversationManager {
         }
 
         final GroupConversationImpl groupConversation = (GroupConversationImpl) conversation;
-        final List<ConversationImpl> conversations = ConversationServiceImpl.getConversations(groupConversation, null);
+        final List<ConversationImpl> conversations = mConversationService.getConversations(groupConversation, null);
         final GroupMemberConversationImpl member = groupConversation.leaveGroup(memberTwincodeId);
         if (member == null) {
             return ErrorCode.ITEM_NOT_FOUND;
@@ -743,7 +744,7 @@ class GroupConversationManager {
             }
         }
 
-        final List<ConversationImpl> conversations = ConversationServiceImpl.getConversations(groupConversation, null);
+        final List<ConversationImpl> conversations = mConversationService.getConversations(groupConversation, null);
 
         // Send the update permission to each peer.
         for (final ConversationImpl conversationImpl : conversations) {
@@ -824,7 +825,7 @@ class GroupConversationManager {
             mConversationService.deleteConversation(toDelete.getValue());
         }
 
-        return ErrorCode.SERVICE_UNAVAILABLE;
+        return ErrorCode.SUCCESS;
     }
 
     static class JoinResult {
@@ -890,11 +891,11 @@ class GroupConversationManager {
             }
 
             // It could happen that the member we want to inform about our join has finally left the group and is invalid.
-            // We must remove it.
-            if (errorCode == ErrorCode.ITEM_NOT_FOUND) {
+            // We must remove it (note: peerTwincodeOutbound is the member for which we triggered the secure-invoke: it is dead now).
+            if (errorCode == ErrorCode.ITEM_NOT_FOUND || errorCode == ErrorCode.EXPIRED) {
                 final GroupConversationImpl groupConversation = mServiceProvider.findGroupConversation(groupTwincodeId);
                 if (groupConversation != null) {
-                    delMember(groupConversation, twincodeOutbound.getId());
+                    delMember(groupConversation, peerTwincodeOutbound.getId());
                 }
             }
 
@@ -1076,8 +1077,8 @@ class GroupConversationManager {
 
             // It could happen that the member that invoked the join has invalidated its twincode (leave group or uninstall).
             // We must remove it.
-            if (errorCode == ErrorCode.ITEM_NOT_FOUND) {
-                delMember(groupConversation, twincodeOutbound.getId());
+            if (errorCode == ErrorCode.ITEM_NOT_FOUND || errorCode == ErrorCode.EXPIRED) {
+                delMember(groupConversation, memberTwincode.getId());
             } else {
                 // Secrets and keys are known, we can set the FLAG_ENCRYPT on memberTwincode.
                 mTwincodeOutboundService.associateTwincodes(twincodeOutbound, null, memberTwincode);
@@ -1220,7 +1221,7 @@ class GroupConversationManager {
             if (rosterId != null && signingTwincode != null && memberPublicKey != null) {
                 final Permission permission = new Permission(memberPermissions);
 
-                mSecureRosterService.addMember(rosterId, signingTwincode, memberTwincode.getId(), List.of(permission), memberPublicKey, (ErrorCode errorCode, Void unused) -> {
+                mSecureRosterService.addMember(rosterId, signingTwincode, memberTwincode.getId(), Collections.singletonList(permission), memberPublicKey, (ErrorCode errorCode, Void unused) -> {
                     if (errorCode != ErrorCode.SUCCESS) {
                         consumer.onGet(errorCode, null);
                         return;

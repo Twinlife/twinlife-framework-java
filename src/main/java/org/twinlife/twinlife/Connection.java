@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2021-2025 twinlife SA.
+ *  Copyright (c) 2021-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -136,7 +136,7 @@ public abstract class Connection {
         final long tcpError = reset ? mTcpErrorCounter.getAndSet(0) : mTcpErrorCounter.get();
         final long tlsError = reset ? mTlsErrorCounter.getAndSet(0) : mTlsErrorCounter.get();
         final long proxyError = reset ? mProxyErrorCounter.getAndSet(0) : mProxyErrorCounter.get();
-        final long xtsError = reset ? mTxnErrorCounter.getAndSet(0) : mProxyErrorCounter.get();
+        final long xtsError = reset ? mTxnErrorCounter.getAndSet(0) : mTxnErrorCounter.get();
         final long tlsVerifyError = reset ? mVerifyErrorCounter.getAndSet(0) : mVerifyErrorCounter.get();
         final long tlsHostError = reset ? mTlsHostnameErrorCounter.getAndSet(0) : mTlsHostnameErrorCounter.get();
         final long createCounter = mCreateSocketCounter.get();
@@ -264,7 +264,7 @@ public abstract class Connection {
                 mReaderExecutorService.submit(() -> listener.second.processPacket(iq));
             }
 
-        } catch (Exception ex) {
+        } catch (Exception|OutOfMemoryError ex) {
             Log.e(LOG_TAG, "Internal error " + ex.getMessage() + " connected=" + isConnected(), ex);
 
         }

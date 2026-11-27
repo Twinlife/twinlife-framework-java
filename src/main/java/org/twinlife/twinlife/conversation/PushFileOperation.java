@@ -37,6 +37,7 @@ import android.util.Log;
 
 import androidx.annotation.NonNull;
 
+import org.twinlife.twinlife.ConversationService;
 import org.twinlife.twinlife.ErrorCode;
 import org.twinlife.twinlife.BuildConfig;
 import org.twinlife.twinlife.DatabaseIdentifier;
@@ -98,6 +99,19 @@ class PushFileOperation extends FileOperation {
         } else {
             return sendPushFileChunkIQ(connection, fileDescriptorImpl);
         }
+    }
+
+    /**
+     * The operation expired, check if the descriptor must be updated.
+     * @param descriptor the descriptor associated with the operation.
+     * @return true if the descriptor must have its sent date marked with a failure.
+     */
+    public boolean expire(@NonNull ConversationService.Descriptor descriptor) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "expire: descriptor=" + descriptor);
+        }
+
+        return true;
     }
 
     @NonNull
@@ -195,9 +209,6 @@ class PushFileOperation extends FileOperation {
         }
 
         final File filesDir = connection.getFilesDir();
-        if (filesDir == null) {
-            return connection.operationNotSupported(fileDescriptorImpl);
-        }
 
         if (connection.isSupported(MAJOR_VERSION_2, MINOR_VERSION_12)) {
 

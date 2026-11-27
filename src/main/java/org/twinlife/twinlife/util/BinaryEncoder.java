@@ -38,6 +38,7 @@ import androidx.annotation.Nullable;
 import android.util.Log;
 
 import org.twinlife.twinlife.BaseService;
+import org.twinlife.twinlife.Decoder;
 import org.twinlife.twinlife.ExportedImageId;
 import org.twinlife.twinlife.Encoder;
 import org.twinlife.twinlife.SerializerException;
@@ -219,7 +220,10 @@ public class BinaryEncoder implements Encoder {
                 return;
             }
 
-            byte[] bytes = Utf8.getBytes(value);
+            final byte[] bytes = Utf8.getBytes(value);
+            if (bytes.length >= Decoder.MAX_STRING_LENGTH) {
+                throw new SerializerException();
+            }
             writeInt(bytes.length);
             mOutputStream.write(bytes, 0, bytes.length);
         } catch (Exception exception) {
@@ -274,7 +278,9 @@ public class BinaryEncoder implements Encoder {
             writeZero();
             return;
         }
-
+        if (length >= Decoder.MAX_DATA_LENGTH) {
+            throw new SerializerException("data too big");
+        }
         writeInt(length);
         writeFixed(bytes, start, length);
     }
@@ -285,6 +291,9 @@ public class BinaryEncoder implements Encoder {
             Log.d(LOG_TAG, "writeFixed: bytes=" + Arrays.toString(bytes) + " start=" + start + " length=" + length);
         }
 
+        if (length >= Decoder.MAX_DATA_LENGTH) {
+            throw new SerializerException("data too big");
+        }
         try {
             mOutputStream.write(bytes, start, length);
         } catch (Exception exception) {
@@ -419,21 +428,6 @@ public class BinaryEncoder implements Encoder {
         buffer[position++] = (byte) value;
 
         return position;
-    }
-
-    @SuppressWarnings("SameReturnValue")
-    private static int encodeFloat(float value, @NonNull byte[] buffer) {
-        if (DEBUG) {
-            Log.d(LOG_TAG, "encodeFloat: value=" + value + " buffer=" + Arrays.toString(buffer));
-        }
-
-        int bits = Float.floatToRawIntBits(value);
-        buffer[0] = (byte) ((bits) & 0xFF);
-        buffer[1] = (byte) ((bits >>> 8) & 0xFF);
-        buffer[2] = (byte) ((bits >>> 16) & 0xFF);
-        buffer[3] = (byte) ((bits >>> 24) & 0xFF);
-
-        return 4;
     }
 
     @SuppressWarnings("SameReturnValue")

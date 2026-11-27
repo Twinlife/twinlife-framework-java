@@ -97,17 +97,7 @@ public class GroupProtocol {
             return null;
         }
         final String rosterId = (String)twincodeOutbound.getAttribute(TwincodeOutbound.ROSTER_ID);
-        if (rosterId == null) {
-            return null;
-        }
-        final String[] parts = rosterId.split(":");
-        if (parts.length != 2) {
-            return null;
-        }
-        final UUID id = UUID.fromString(parts[0]);
-        final UUID schemaId = UUID.fromString(parts[1]);
-
-        return id != null && schemaId != null ? new RosterId(id, schemaId) : null;
+        return RosterId.create(rosterId);
     }
 
     public static void setSecureRosterId(@NonNull List<BaseService.AttributeNameValue> attributes, @NonNull RosterId rosterId) {

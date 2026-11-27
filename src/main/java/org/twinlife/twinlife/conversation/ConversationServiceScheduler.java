@@ -100,6 +100,7 @@ public class ConversationServiceScheduler implements JobService.Observer {
     @Nullable
     private Map<ConversationImpl, List<Operation>> mDeferrableOperations;
     private long mNextIdleCheckTime;
+    @Nullable
     private JobService.Job mScheduleJob;
     private boolean mIsReschedulePending;
     private int mCurrentLimit;
@@ -167,7 +168,7 @@ public class ConversationServiceScheduler implements JobService.Observer {
                 if (!isActive) {
                     mWaitingOperations.add(operations);
                 }
-                schedule = isActive || mActiveOperations.size() < MAX_BACKGROUND_ACTIVE_CONVERSATIONS;
+                schedule |= isActive || mActiveOperations.size() < MAX_BACKGROUND_ACTIVE_CONVERSATIONS;
             }
             mDeferrableOperations = null;
         }
@@ -219,6 +220,9 @@ public class ConversationServiceScheduler implements JobService.Observer {
         long expireDeadline = System.currentTimeMillis() - EXPIRATION_DELAY;
         boolean hasOperations = false;
         synchronized (this) {
+            // The operation lists that must be put in the waiting queue once they are loaded and initialized.
+            final List<OperationList> waitingLists = new ArrayList<>();
+            final Set<OperationList> loadedLists = new HashSet<>();
             for (Operation operation : operations) {
                 final DatabaseIdentifier conversationId = operation.getConversationId();
 
@@ -240,6 +244,16 @@ public class ConversationServiceScheduler implements JobService.Observer {
                 if (lOperations == null) {
                     lOperations = new OperationList(conversationId);
                     mConversationId2Operations.put(conversationId, lOperations);
+                    loadedLists.add(lOperations);
+                    waitingLists.add(lOperations);
+
+                } else if (loadedLists.add(lOperations)) {
+                    // An operation was added for this conversation before we finished loading: the list must be
+                    // removed from the waiting queue before being modified and it must not be put in that queue
+                    // if it is active.
+                    if (mWaitingOperations.remove(lOperations)) {
+                        waitingLists.add(lOperations);
+                    }
                 }
 
                 lOperations.addOperation(operation);
@@ -247,7 +261,7 @@ public class ConversationServiceScheduler implements JobService.Observer {
             }
 
             // Collect the waiting operations when all the operation queues are known and initialized (for the comparison).
-            mWaitingOperations.addAll(mConversationId2Operations.values());
+            mWaitingOperations.addAll(waitingLists);
         }
 
         if (INFO) {
@@ -317,11 +331,15 @@ public class ConversationServiceScheduler implements JobService.Observer {
                     mConversationService.askConversationSynchronize(conversationImpl);
                 }
             } else {
+                final List<Operation> toDelete = new ArrayList<>();
                 synchronized (this) {
                     mConversationId2Operations.remove(operations.getConversationId());
                     mWaitingOperations.remove(operations);
+                    for (Operation operation : operations.iterator()) {
+                        toDelete.add(operation);
+                    }
                 }
-                for (Operation operation : operations.iterator()) {
+                for (Operation operation : toDelete) {
                     mServiceProvider.deleteOperation(operation);
                 }
             }
@@ -337,10 +355,7 @@ public class ConversationServiceScheduler implements JobService.Observer {
         // could be executed immediately when that job has expired and because we are also online,
         // this would execute `scheduleOperations()` and we could try to start creating outgoing P2P
         // connections before the DELAY_AFTER_ONLINE below (we want to accept first incoming P2P).
-        if (mScheduleJob != null) {
-            mScheduleJob.cancel();
-            mScheduleJob = null;
-        }
+        setScheduleJob(null);
         prepareOperationsBeforeSchedule();
         if (mJobService.isForeground()) {
             scheduleOperations();
@@ -354,15 +369,14 @@ public class ConversationServiceScheduler implements JobService.Observer {
         }
     }
 
-    private void expireOperation(@NonNull Operation operation) {
+    private void expireOperation(@NonNull Operation operation, @NonNull DescriptorImpl descriptorImpl) {
         if (DEBUG) {
             Log.d(LOG_TAG, "expireOperation: operation=" + operation);
         }
 
-        DescriptorImpl descriptorImpl = mServiceProvider.loadDescriptorWithId(operation.getDescriptorId());
-        Conversation conversation = mConversationService.getConversationWithId(operation.getConversationId());
-        if (descriptorImpl != null && descriptorImpl.getSentTimestamp() == 0) {
-            // Mark the descriptor to show that the send operation failed.
+        // Mark the descriptor to show that the send operation failed.
+        if (descriptorImpl.getSentTimestamp() == 0) {
+            final Conversation conversation = mConversationService.getConversationWithId(operation.getConversationId());
 
             descriptorImpl.setSentTimestamp(-1);
             descriptorImpl.setReadTimestamp(-1);
@@ -381,38 +395,12 @@ public class ConversationServiceScheduler implements JobService.Observer {
         }
 
         for (Operation operation : operations) {
-            switch (operation.getType()) {
-                case PUSH_FILE:
-                case PUSH_OBJECT:
-                case PUSH_TWINCODE:
-                case PUSH_GEOLOCATION:
-                case PUSH_POLL: {
-                    expireOperation(operation);
-                    break;
+            final long descriptorId = operation.getDescriptorId();
+            if (descriptorId != 0) {
+                final DescriptorImpl descriptorImpl = mServiceProvider.loadDescriptorWithId(descriptorId);
+                if (descriptorImpl != null && operation.expire(descriptorImpl)) {
+                    expireOperation(operation, descriptorImpl);
                 }
-
-                case INVITE_GROUP:
-                case WITHDRAW_INVITE_GROUP: {
-                    if (operation.getDescriptorId() != 0) {
-                        expireOperation(operation);
-                    }
-                    break;
-                }
-
-                case JOIN_GROUP:
-                case LEAVE_GROUP:
-                case UPDATE_DESCRIPTOR_TIMESTAMP:
-                case UPDATE_GROUP_MEMBER:
-                case RESET_CONVERSATION:
-                case PUSH_TRANSIENT_OBJECT:
-                case SYNCHRONIZE_CONVERSATION:
-                case PUSH_COMMAND:
-                case UPDATE_ANNOTATIONS:
-                case INVOKE_JOIN_GROUP:
-                case INVOKE_LEAVE_GROUP:
-                case INVOKE_ADD_MEMBER:
-                case INVOKE_ROSTER_REMOVE:
-                    break;
             }
 
             mServiceProvider.deleteOperation(operation);
@@ -513,18 +501,18 @@ public class ConversationServiceScheduler implements JobService.Observer {
             pending = mWaitingOperations.size();
             if (isOnline) {
                 for (OperationList operations : mActiveOperations) {
-                    ConversationImpl conversationImpl = operations.getConversation();
-                    Operation firstOperation = operations.getFirstOperation();
+                    final ConversationImpl conversationImpl = operations.getConversation();
+                    final Operation firstOperation = operations.getFirstOperation();
                     if (firstOperation != null && conversationImpl != null && firstOperation.canExecute(conversationImpl)) {
                         mConversationService.executeFirstOperation(conversationImpl, firstOperation);
                     }
                 }
                 while (active + scheduled < limit && pendingIterator.hasNext()) {
-                    OperationList operations = pendingIterator.next();
-                    ConversationImpl conversationImpl = operations.getConversation();
+                    final OperationList operations = pendingIterator.next();
+                    final ConversationImpl conversationImpl = operations.getConversation();
 
                     if (conversationImpl == null) {
-                        break;
+                        continue;
                     }
 
                     if (now < operations.getDeadline()) {
@@ -539,7 +527,7 @@ public class ConversationServiceScheduler implements JobService.Observer {
                     }
                 }
             } else if (pendingIterator.hasNext()) {
-                OperationList operations = pendingIterator.next();
+                final OperationList operations = pendingIterator.next();
 
                 // When we are offline, get the next deadline so that we can schedule a job for it.
                 // This allows the job scheduler to be aware that some operations are pending.
@@ -559,11 +547,6 @@ public class ConversationServiceScheduler implements JobService.Observer {
                 nextDelay = idleDelay;
             }
         }
-        if (mScheduleJob != null) {
-            mScheduleJob.cancel();
-            mScheduleJob = null;
-        }
-
         if (INFO) {
             if (nbConnections == 0 && active == 0 && scheduled == 0 && pending == 0) {
                 Log.i(LOG_TAG, "no operations in queue deadline=" + deadline + " nextDelay=" + nextDelay);
@@ -573,8 +556,32 @@ public class ConversationServiceScheduler implements JobService.Observer {
             }
         }
         if (nextDelay != Long.MAX_VALUE) {
-            mScheduleJob = mJobService.scheduleIn("Conversation scheduler", this::runJob, nextDelay,
-                    JobService.Priority.MESSAGE);
+            setScheduleJob(mJobService.scheduleIn("Conversation scheduler", this::runJob, nextDelay,
+                    JobService.Priority.MESSAGE));
+        } else {
+            setScheduleJob(null);
+        }
+    }
+
+    /**
+     * Install the job that runs the scheduler and cancel the previous job.  The scheduleOperations()
+     * is called from several threads: the job reference is protected by the scheduler lock but the
+     * job service is called outside of that lock.
+     *
+     * @param job the new job or null.
+     */
+    private void setScheduleJob(@Nullable JobService.Job job) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "setScheduleJob: job=" + job);
+        }
+
+        final JobService.Job previousJob;
+        synchronized (this) {
+            previousJob = mScheduleJob;
+            mScheduleJob = job;
+        }
+        if (previousJob != null) {
+            previousJob.cancel();
         }
     }
 
@@ -583,7 +590,10 @@ public class ConversationServiceScheduler implements JobService.Observer {
             Log.d(LOG_TAG, "runJob");
         }
 
-        mScheduleJob = null;
+        // The job is running: forget it so that scheduleOperations() does not cancel it.
+        synchronized (this) {
+            mScheduleJob = null;
+        }
         processIdleConnections();
         scheduleOperations();
     }
@@ -916,7 +926,7 @@ public class ConversationServiceScheduler implements JobService.Observer {
             // Look at active conversations to check if the conversation is idle.
             for (ConversationConnection connection : mActiveConnections) {
 
-                // If there are pending operations, give move time for the idle delay and data transfer.
+                // If there are pending operations, give more time for the idle delay and data transfer.
                 OperationList operations = mConversationId2Operations.get(connection.getDatabaseId());
                 long checkDelay = !connection.isTransferingFile() && (operations == null || operations.getCount() == 0) ? idleDelay : 2 * idleDelay;
 
@@ -965,13 +975,14 @@ public class ConversationServiceScheduler implements JobService.Observer {
      */
     void addOperationAndSchedule(@NonNull ConversationImpl conversationImpl, @NonNull Operation operation, boolean schedule, long delay) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "addOperation: conversationImpl=" + conversationImpl + " operation=" + operation);
+            Log.d(LOG_TAG, "addOperationAndSchedule: conversationImpl=" + conversationImpl + " operation=" + operation);
         }
 
         OperationList operations;
         final boolean canExecute;
         final DatabaseIdentifier conversationId = conversationImpl.getDatabaseId();
         final long now = System.currentTimeMillis();
+        final int limit = getActiveConversationLimit();
         synchronized (this) {
             final boolean isActive;
             operations = mConversationId2Operations.get(conversationId);
@@ -984,7 +995,7 @@ public class ConversationServiceScheduler implements JobService.Observer {
                 isActive = false;
 
             } else {
-                isActive = mWaitingOperations.contains(operations);
+                isActive = !mWaitingOperations.contains(operations);
                 if (isActive) {
                     // We can execute if we are connected and this is a first operation.
                     canExecute = operations.isEmpty() && operation.canExecute(conversationImpl);
@@ -1010,7 +1021,7 @@ public class ConversationServiceScheduler implements JobService.Observer {
                 mWaitingOperations.add(operations);
             }
 
-            schedule = schedule && (isActive || mActiveOperations.size() < MAX_FOREGROUND_ACTIVE_CONVERSATIONS);
+            schedule = schedule && (isActive || mActiveOperations.size() < limit);
         }
 
         if (canExecute) {
@@ -1124,7 +1135,7 @@ public class ConversationServiceScheduler implements JobService.Observer {
      * Remove the operation and schedule the next execution if necessary for the associated conversation.
      *
      * @param operation operation to remove.
-     * @param connection the conversation object.
+     * @param connection the current connection object.
      */
     void finishOperation(@Nullable Operation operation, @NonNull ConversationConnection connection) {
         if (DEBUG) {
@@ -1188,6 +1199,34 @@ public class ConversationServiceScheduler implements JobService.Observer {
     }
 
     /**
+     * Reset the operation after it was executed on a P2P connection that was closed in the meantime:
+     * the packet was not sent and the operation must be executed again with the next P2P connection.
+     * If a new P2P connection is already opened, execute the operation immediately.
+     *
+     * @param connection the closed connection on which the operation was executed.
+     * @param operation the operation to reset.
+     */
+    void resetOperation(@NonNull ConversationConnection connection, @NonNull Operation operation) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "resetOperation: connection=" + connection + " operation=" + operation);
+        }
+
+        final ConversationImpl conversationImpl = connection.getConversation();
+        final boolean canExecute;
+        synchronized (this) {
+            operation.updateRequestId(Operation.NO_REQUEST_ID);
+
+            final OperationList operations = mConversationId2Operations.get(conversationImpl.getDatabaseId());
+            canExecute = operations != null && operations.getFirstOperation() == operation
+                    && operation.canExecute(conversationImpl);
+        }
+
+        if (canExecute) {
+            mConversationService.executeFirstOperation(conversationImpl, operation);
+        }
+    }
+
+    /**
      * Remove the operation and schedule the next execution if necessary for the associated conversation.
      *
      * @param operation operation to remove.
@@ -1195,7 +1234,7 @@ public class ConversationServiceScheduler implements JobService.Observer {
      */
     void finishInvokeOperation(@Nullable Operation operation, @NonNull ConversationImpl conversationImpl) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "finishOperation: operation=" + operation);
+            Log.d(LOG_TAG, "finishInvokeOperation: operation=" + operation);
         }
 
         if (operation != null) {
@@ -1268,18 +1307,22 @@ public class ConversationServiceScheduler implements JobService.Observer {
         synchronized (this) {
             final OperationList operations = mConversationId2Operations.get(id);
             if (operations != null) {
+                final boolean removed = mWaitingOperations.remove(operations);
                 if (deletedOperations != null) {
                     operations.removeOperations(deletedOperations);
                     if (operations.isEmpty()) {
                         mConversationId2Operations.remove(id);
                         mActiveOperations.remove(operations);
-                        mWaitingOperations.remove(operations);
+                    } else if (removed) {
+                        mWaitingOperations.add(operations);
                     }
                 } else {
                     mConversationId2Operations.remove(id);
                     mActiveOperations.remove(operations);
-                    mWaitingOperations.remove(operations);
                 }
+            }
+            if (deletedOperations == null && mDeferrableOperations != null) {
+                mDeferrableOperations.remove(conversationImpl);
             }
         }
     }
@@ -1297,6 +1340,10 @@ public class ConversationServiceScheduler implements JobService.Observer {
             mActiveOperations.clear();
             mWaitingOperations.clear();
             mConversationId2Operations.clear();
+            mDeferrableOperations = null;
+            mNextIdleCheckTime = 0;
+            mIsReschedulePending = false;
         }
+        setScheduleJob(null);
     }
 }

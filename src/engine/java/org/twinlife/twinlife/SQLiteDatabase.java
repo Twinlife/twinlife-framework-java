@@ -1,9 +1,10 @@
 /*
- *  Copyright (c) 2022-2023 twinlife SA.
+ *  Copyright (c) 2022-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
  *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 package org.twinlife.twinlife;
@@ -32,6 +33,12 @@ public class SQLiteDatabase implements Database {
     public String getPath() {
 
         return mDatabase.getPath();
+    }
+
+    @Override
+    public void close() {
+
+        mDatabase.close();
     }
 
     @Override

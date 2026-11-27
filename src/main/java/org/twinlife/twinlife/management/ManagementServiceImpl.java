@@ -2,13 +2,14 @@
  *  Copyright (c) 2012-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
- *  Contributor: Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
- *  Contributor: Tengfei Wang (Tengfei.Wang@twinlife-systems.com)
- *  Contributor: Zhuoyu Ma (Zhuoyu.Ma@twinlife-systems.com)
- *  Contributor: Xiaobo Xie (Xiaobo.Xie@twinlife-systems.com)
- *  Contributor: Chedi Baccari (Chedi.Baccari@twinlife-systems.com)
- *  Stephane Carrez (Stephane.Carrez@twin.life)
- *  Romain Kolb (romain.kolb@skyrock.com)
+ *  Contributors:
+ *   Christian Jacquemot (Christian.Jacquemot@twinlife-systems.com)
+ *   Tengfei Wang (Tengfei.Wang@twinlife-systems.com)
+ *   Zhuoyu Ma (Zhuoyu.Ma@twinlife-systems.com)
+ *   Xiaobo Xie (Xiaobo.Xie@twinlife-systems.com)
+ *   Chedi Baccari (Chedi.Baccari@twinlife-systems.com)
+ *   Stephane Carrez (Stephane.Carrez@twin.life)
+ *   Romain Kolb (romain.kolb@skyrock.com)
  */
 
 package org.twinlife.twinlife.management;
@@ -21,6 +22,7 @@ import androidx.annotation.Nullable;
 import android.util.Log;
 
 import org.libwebsockets.ConnectionStats;
+import org.twinlife.twinlife.AndroidAssertPoint;
 import org.twinlife.twinlife.AssertPoint;
 import org.twinlife.twinlife.Consumer;
 import org.twinlife.twinlife.ErrorCode;
@@ -57,7 +59,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.TimeZone;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 
 public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.ServiceObserver> implements ManagementService {
     private static final String LOG_TAG = "ManagementServiceImpl";
@@ -109,7 +110,13 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
     private static final int MAX_EVENTS = 16;
     private static final int MAX_ASSERTIONS = 16;
 
-    private static final long MIN_UPDATE_TTL = 120; // 2mn
+    private static final long MIN_UPDATE_TTL = 120; // 2 min (in seconds)
+
+    // Delay before sending again the validate configuration when the response was not received.
+    private static final long VALIDATE_RETRY_DELAY = 10 * 1000; // 10s
+
+    // Delay before sending again the update configuration when the response was not received.
+    private static final long REFRESH_RETRY_DELAY = 60 * 1000; // 1 min
 
     private static final UUID VALIDATE_CONFIGURATION_SCHEMA_ID = UUID.fromString("437466BB-B2AC-4A53-9376-BFE263C98220");
     private static final UUID SET_PUSH_TOKEN_SCHEMA_ID = UUID.fromString("3c1115d7-ed74-4445-b689-63e9c10eb50c");
@@ -124,27 +131,27 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
     private static final UUID ON_LOG_EVENT_SCHEMA_ID = UUID.fromString("99286975-56dc-40d1-8df5-bce6b9e914f9");
     private static final UUID ON_FEEDBACK_SCHEMA_ID = UUID.fromString("DF59B7F3-D0D3-4A96-9B7A-1671B1627AEF");
 
-    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_VALIDATE_CONFIGURATION_SERIALIZER = ValidateConfigurationIQ.createSerializer(VALIDATE_CONFIGURATION_SCHEMA_ID, 2);
+    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_VALIDATE_CONFIGURATION_SERIALIZER = ValidateConfigurationIQ.createSerializer(VALIDATE_CONFIGURATION_SCHEMA_ID, 3);
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_SET_PUSH_TOKEN_SERIALIZER = SetPushTokenIQ.createSerializer(SET_PUSH_TOKEN_SCHEMA_ID, 1);
-    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_UPDATE_CONFIGURATION_SERIALIZER = UpdateConfigurationIQ.createSerializer(UPDATE_CONFIGURATION_SCHEMA_ID, 2);
+    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_UPDATE_CONFIGURATION_SERIALIZER = UpdateConfigurationIQ.createSerializer(UPDATE_CONFIGURATION_SCHEMA_ID, 3);
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_LOG_EVENT_SERIALIZER = LogEventIQ.createSerializer(LOG_EVENT_SCHEMA_ID, 1);
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_FEEDBACK_SERIALIZER = FeedbackIQ.createSerializer(FEEDBACK_SCHEMA_ID, 1);
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ASSERTION_SERIALIZER = AssertionIQ.createSerializer(ASSERTION_SCHEMA_ID, 1);
 
-    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_VALIDATE_CONFIGURATION_SERIALIZER = OnValidateConfigurationIQ.createSerializer(ON_VALIDATE_CONFIGURATION_SCHEMA_ID, 2);
-    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_UPDATE_CONFIGURATION_SERIALIZER = OnValidateConfigurationIQ.createSerializer(ON_UPDATE_CONFIGURATION_SCHEMA_ID, 2);
+    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_VALIDATE_CONFIGURATION_SERIALIZER = OnValidateConfigurationIQ.createSerializer(ON_VALIDATE_CONFIGURATION_SCHEMA_ID, 3);
+    private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_UPDATE_CONFIGURATION_SERIALIZER = OnValidateConfigurationIQ.createSerializer(ON_UPDATE_CONFIGURATION_SCHEMA_ID, 3);
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_SET_PUSH_TOKEN_SERIALIZER = BinaryPacketIQ.createDefaultSerializer(ON_SET_PUSH_TOKEN_SCHEMA_ID, 1);
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_LOG_EVENT_SERIALIZER = BinaryPacketIQ.createDefaultSerializer(ON_LOG_EVENT_SCHEMA_ID, 1);
     private static final BinaryPacketIQ.BinaryPacketIQSerializer IQ_ON_FEEDBACK_SERIALIZER = BinaryPacketIQ.createDefaultSerializer(ON_FEEDBACK_SCHEMA_ID, 1);
 
     static class Event {
+        @NonNull
         final String eventId;
         final long timestamp;
-        String key;
-        String value;
+        @NonNull
         final Map<String, String> attributes;
 
-        Event(String eventId, Map<String, String> attributes) {
+        Event(@NonNull String eventId, @NonNull Map<String, String> attributes) {
 
             this.eventId = eventId;
             this.timestamp = System.currentTimeMillis();
@@ -155,6 +162,24 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
     static class PendingRequest {
 
         PendingRequest() {
+        }
+    }
+
+    static class ValidateRequest extends PendingRequest {
+
+        ValidateRequest() {
+        }
+    }
+
+    static class PushTokenRequest extends PendingRequest {
+        @NonNull
+        final String variant;
+        @NonNull
+        final String token;
+
+        PushTokenRequest(@NonNull String variant, @NonNull String token) {
+            this.variant = variant;
+            this.token = token;
         }
     }
 
@@ -176,18 +201,34 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
         }
     }
 
+    @Nullable
     private volatile UUID mEnvironmentId;
+    // The push notification token and variant are updated together under the service lock.
+    @Nullable
     private volatile String mPushNotificationToken;
+    @Nullable
     private volatile String mPushNotificationVariant;
     private volatile boolean mSetPushNotificationToken = true;
 
-    private final AtomicReference<List<Event>> mEvents = new AtomicReference<>(new ArrayList<>(MAX_EVENTS));
+    // Events waiting to be sent, guarded by itself.
+    @NonNull
+    private final List<Event> mEvents = new ArrayList<>(MAX_EVENTS);
+    // Assertions waiting to be sent, guarded by itself (also guards mAssertionCount and mFirstAssertionTime).
+    @NonNull
     private final List<AssertionIQ> mAssertions = new ArrayList<>(MAX_ASSERTIONS);
+    // Requests waiting for a server response, guarded by the service lock.
     @SuppressLint("UseSparseArrays")
+    @NonNull
     private final HashMap<Long, PendingRequest> mPendingRequests = new HashMap<>();
+    @NonNull
     private final UUID mApplicationId;
+    @NonNull
     private volatile Configuration mConfiguration;
+    // Jobs guarded by the service lock.
+    @Nullable
     private JobService.Job mRefreshJob;
+    @Nullable
+    private JobService.Job mValidateJob;
     private int mAssertionCount;
     private long mFirstAssertionTime;
 
@@ -199,12 +240,14 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
         mApplicationId = applicationId;
         mAssertionCount = 0;
         mFirstAssertionTime = 0;
+        mConfiguration = new Configuration(new TurnServer[]{}, new Hostname[]{}, null);
 
         mSerializerFactory.addSerializer(IQ_VALIDATE_CONFIGURATION_SERIALIZER);
         mSerializerFactory.addSerializer(IQ_SET_PUSH_TOKEN_SERIALIZER);
         mSerializerFactory.addSerializer(IQ_UPDATE_CONFIGURATION_SERIALIZER);
         mSerializerFactory.addSerializer(IQ_LOG_EVENT_SERIALIZER);
         mSerializerFactory.addSerializer(IQ_FEEDBACK_SERIALIZER);
+        mSerializerFactory.addSerializer(IQ_ASSERTION_SERIALIZER);
         mSerializerFactory.addSerializer(IQ_ON_VALIDATE_CONFIGURATION_SERIALIZER);
         mSerializerFactory.addSerializer(IQ_ON_UPDATE_CONFIGURATION_SERIALIZER);
         mSerializerFactory.addSerializer(IQ_ON_SET_PUSH_TOKEN_SERIALIZER);
@@ -225,10 +268,11 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
             Log.d(LOG_TAG, "getNotificationKey");
         }
 
-        if (mEnvironmentId != null) {
+        final UUID environmentId = mEnvironmentId;
+        if (environmentId != null) {
             try {
                 MessageDigest messageDigest = MessageDigest.getInstance("SHA-256");
-                byte[] hash = messageDigest.digest(Utf8.getBytes(mEnvironmentId.toString()));
+                byte[] hash = messageDigest.digest(Utf8.getBytes(environmentId.toString()));
                 return Utils.encodeBase64(hash);
 
             } catch (Exception exception) {
@@ -277,17 +321,24 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
 
         // Get the environment from the account service.
         AccountServiceImpl accountServiceImpl = mTwinlifeImpl.getAccountServiceImpl();
-        mEnvironmentId = accountServiceImpl.getEnvironmentId();
-        if (mEnvironmentId == null) {
+        UUID environmentId = accountServiceImpl.getEnvironmentId();
+        if (environmentId == null) {
 
             String value = savedConfig.getString(PREFERENCES_ENVIRONMENT_ID, null);
-            mEnvironmentId = Utils.UUIDFromString(value);
+            environmentId = Utils.UUIDFromString(value);
         }
+        mEnvironmentId = environmentId;
 
-        mConfiguration = new Configuration(new TurnServer[]{}, new Hostname[]{});
-
-        mPushNotificationToken = savedConfig.getString(PREFERENCES_PUSH_NOTIFICATION_TOKEN, null);
-        mPushNotificationVariant = savedConfig.getString(PREFERENCES_PUSH_NOTIFICATION_VARIANT, null);
+        final String pushNotificationToken = savedConfig.getString(PREFERENCES_PUSH_NOTIFICATION_TOKEN, null);
+        String pushNotificationVariant = savedConfig.getString(PREFERENCES_PUSH_NOTIFICATION_VARIANT, null);
+        if (pushNotificationToken != null && pushNotificationVariant == null) {
+            // Older versions saved the token without its variant (Bug #449): Firebase was the only variant.
+            pushNotificationVariant = ManagementService.PUSH_NOTIFICATION_FIREBASE_VARIANT;
+        }
+        synchronized (this) {
+            mPushNotificationToken = pushNotificationToken;
+            mPushNotificationVariant = pushNotificationVariant;
+        }
     }
 
     @Override
@@ -298,10 +349,7 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
 
         super.onDisconnect();
 
-        if (mRefreshJob != null) {
-            mRefreshJob.cancel();
-            mRefreshJob = null;
-        }
+        cancelJobs();
     }
 
     @Override
@@ -321,20 +369,19 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
             Log.d(LOG_TAG, "onSignOut");
         }
 
+        // Send the pending events while we are still signed in.
+        sendEvents();
+
         super.onSignOut();
 
-        sendEvents(true);
-
-        // Erase the firebase push notification token.
+        // Erase the saved push notification token.  The token is kept in memory so that it is
+        // sent again with the validate configuration if we sign in again with another account.
         ConfigurationService configurationService = mTwinlifeImpl.getConfigurationService();
         ConfigurationService.Configuration savedConfig = configurationService.getConfiguration(PREFERENCES);
         configurationService.deleteConfiguration(savedConfig);
 
         mEnvironmentId = null;
-        if (mRefreshJob != null) {
-            mRefreshJob.cancel();
-            mRefreshJob = null;
-        }
+        cancelJobs();
     }
 
     //
@@ -390,8 +437,14 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
         return stringBuilder.toString();
     }
 
+    /**
+     * Build the connection statistics string.
+     *
+     * @param reset true to reset the connection error counters once they are collected.
+     * @return the connection statistics or null if there is no connection statistics.
+     */
     @Nullable
-    private String getConnectConfiguration() {
+    private String getConnectConfiguration(boolean reset) {
 
         ConnectionStats stats = mConnection.getConnectStats();
         if (stats == null) {
@@ -414,7 +467,7 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
         stringBuilder.append(CONNECT_TXN_TIME);
         stringBuilder.append(":");
         stringBuilder.append(stats.txnResponseTime);
-        ErrorStats errorStats = mConnection.getErrorStats(true);
+        ErrorStats errorStats = mConnection.getErrorStats(reset);
         if (errorStats != null) {
             if (errorStats.dnsErrorCount != 0) {
                 stringBuilder.append(",");
@@ -511,12 +564,7 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
         }
 
         final DeviceInfo device = mJobService.getDeviceInfo(false);
-        final Map<String, String> services = new HashMap<>();
-        final HashMap<BaseServiceId, String> baseServiceConfigurations = mTwinlifeImpl.getTwinlifeConfiguration();
-        for (BaseServiceId baseServiceId : baseServiceConfigurations.keySet()) {
-            services.put(SERVICE_NAMES[baseServiceId.ordinal()], baseServiceConfigurations.get(baseServiceId));
-        }
-
+        final Map<String, String> services = mTwinlifeImpl.getTwinlifeConfiguration();
         final Map<String, String> configs = new HashMap<>();
 
         StringBuilder stringBuilder = new StringBuilder();
@@ -579,29 +627,34 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
             configs.put(VALIDATE_CONFIGURATION_POWER_MANAGEMENT, getPowerConfiguration(device));
         }
 
-        final String connectConfiguration = getConnectConfiguration();
+        // The connection error counters are reset once they are reported to the server.
+        final String connectConfiguration = getConnectConfiguration(true);
         if (connectConfiguration != null) {
              configs.put(VALIDATE_CONFIGURATION_CONNECT_STATS, connectConfiguration);
         }
 
-        // Send the default locale to have the language, country, variant, script and extension.
-        String locale = Locale.getDefault().toString();
+        // Send the timezone offset in seconds.
         configs.put(VALIDATE_CONFIGURATION_TIMEZONE, String.valueOf(TimeZone.getDefault().getRawOffset() / 1000L));
 
-        ValidateConfigurationIQ iq = new ValidateConfigurationIQ(IQ_VALIDATE_CONFIGURATION_SERIALIZER, requestId,
-                mJobService.getState(), environmentId,
-                getPushNotificationVariant(),
-                mPushNotificationToken, services, Build.BRAND, Build.MODEL, device.getOsName(), locale, "", configs);
+        // Send the default locale to have the language, country, variant, script and extension.
+        final String locale = Locale.getDefault().toString();
 
-        sendDataPacket(iq, DEFAULT_REQUEST_TIMEOUT);
-    }
-
-    private String getPushNotificationVariant() {
-        if (mPushNotificationToken == null) {
-            return null;
+        final String pushNotificationToken;
+        final String pushNotificationVariant;
+        synchronized (this) {
+            pushNotificationToken = mPushNotificationToken;
+            pushNotificationVariant = pushNotificationToken == null ? null : mPushNotificationVariant;
         }
 
-        return mPushNotificationVariant;
+        ValidateConfigurationIQ iq = new ValidateConfigurationIQ(IQ_VALIDATE_CONFIGURATION_SERIALIZER, requestId,
+                mJobService.getState(), environmentId, pushNotificationVariant, pushNotificationToken,
+                services, Build.BRAND, Build.MODEL, device.getOsName(), locale, "", configs);
+
+        // Remember the request so that we can send it again if the response is lost.
+        synchronized (this) {
+            mPendingRequests.put(requestId, new ValidateRequest());
+        }
+        sendDataPacket(iq, DEFAULT_REQUEST_TIMEOUT);
     }
 
     @Override
@@ -615,7 +668,14 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
             return;
         }
 
-        UpdateConfigurationIQ updateConfigurationIQ = new UpdateConfigurationIQ(IQ_UPDATE_CONFIGURATION_SERIALIZER, requestId, mEnvironmentId);
+        // The environment is known only after the first validate configuration response.
+        final UUID environmentId = mEnvironmentId;
+        if (environmentId == null) {
+
+            return;
+        }
+
+        UpdateConfigurationIQ updateConfigurationIQ = new UpdateConfigurationIQ(IQ_UPDATE_CONFIGURATION_SERIALIZER, requestId, environmentId);
         sendDataPacket(updateConfigurationIQ, DEFAULT_REQUEST_TIMEOUT);
     }
 
@@ -629,23 +689,51 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
 
             return;
         }
-        if (Objects.equals(pushNotificationToken, mPushNotificationToken) && Objects.equals(pushNotificationVariant, mPushNotificationVariant)) {
 
-            return;
+        synchronized (this) {
+            if (Objects.equals(pushNotificationToken, mPushNotificationToken) && Objects.equals(pushNotificationVariant, mPushNotificationVariant)) {
+
+                return;
+            }
+
+            mPushNotificationToken = pushNotificationToken;
+            mPushNotificationVariant = pushNotificationVariant;
+            mSetPushNotificationToken = false;
         }
-
-        mPushNotificationToken = pushNotificationToken;
-        mPushNotificationVariant = pushNotificationVariant;
-        mSetPushNotificationToken = false;
 
         ConfigurationService configurationService = mTwinlifeImpl.getConfigurationService();
         ConfigurationService.Configuration savedConfig = configurationService.getConfiguration(PREFERENCES);
 
-        savedConfig.setString(PREFERENCES_PUSH_NOTIFICATION_TOKEN, mPushNotificationToken);
-        savedConfig.setString(PREFERENCES_PUSH_NOTIFICATION_VARIANT, mPushNotificationVariant);
+        savedConfig.setString(PREFERENCES_PUSH_NOTIFICATION_TOKEN, pushNotificationToken);
+        savedConfig.setString(PREFERENCES_PUSH_NOTIFICATION_VARIANT, pushNotificationVariant);
         savedConfig.save();
 
         setPushNotificationTokenInternal();
+    }
+
+    @Override
+    public void handleNoPushNotificationToken(@Nullable String newPushProvider, int reason) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "handleNoPushNotificationToken: newPushProvider=" + newPushProvider + " reason=" + reason);
+        }
+
+        if (hasPushNotification()) {
+            // Send an assertion with the new push provider and the failure reason.
+            // The previous one will be filled in by the server.
+            assertion(AndroidAssertPoint.PUSH_TOKEN, AssertPoint.create(ManagementService.class)
+                    .put(pushVariantToAssertionValue(newPushProvider))
+                    .put(reason));
+        }
+    }
+
+    private static int pushVariantToAssertionValue(@Nullable String pushNotificationVariant) {
+        if (ManagementService.PUSH_NOTIFICATION_FIREBASE_VARIANT.equals(pushNotificationVariant)) {
+            return 1;
+        } else if (ManagementService.PUSH_NOTIFICATION_HUAWEI_VARIANT.equals(pushNotificationVariant)) {
+            return 2;
+        }
+
+        return 0;
     }
 
     @Override
@@ -654,7 +742,8 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
             Log.d(LOG_TAG, "hasPushNotification");
         }
 
-        return mPushNotificationToken != null && !mPushNotificationToken.isEmpty();
+        final String pushNotificationToken = mPushNotificationToken;
+        return pushNotificationToken != null && !pushNotificationToken.isEmpty();
     }
 
     @Override
@@ -697,31 +786,33 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
             Log.d(LOG_TAG, "logEvent: eventId=" + eventId + " attributes=" + attributes + " flush=" + flush);
         }
 
-        mEvents.get().add(new Event(eventId, attributes));
-        sendEvents(flush);
+        final boolean full;
+        synchronized (mEvents) {
+            mEvents.add(new Event(eventId, attributes));
+            full = mEvents.size() >= MAX_EVENTS;
+        }
+        if (flush || full) {
+            sendEvents();
+        }
     }
 
     @Override
     public void assertion(@NonNull AssertPoint assertPoint, @Nullable AssertPoint.Values values,
                           boolean stackTrace, @Nullable Throwable exception) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "assertion: controlPoint=" + assertPoint + " values=" + values + " exception=" + exception);
+            Log.d(LOG_TAG, "assertion: assertPoint=" + assertPoint + " values=" + values + " exception=" + exception);
         }
         if (Logger.ERROR) {
             if (exception != null) {
-                Logger.exception(LOG_TAG, exception, "assertion: controlPoint=" + assertPoint + " values=" + values);
+                Logger.exception(LOG_TAG, exception, "assertion: assertPoint=" + assertPoint + " values=" + values);
             } else {
-                Logger.error(LOG_TAG, "assertion: controlPoint=" + assertPoint + " values=" + values);
+                Logger.error(LOG_TAG, "assertion: assertPoint=" + assertPoint + " values=" + values);
             }
         }
 
         if (stackTrace && exception == null) {
-            try {
-                throw new Exception();
-            } catch (Exception lException) {
-                lException.fillInStackTrace();
-                exception = lException;
-            }
+            // Capture the stack trace of the assertion position.
+            exception = new Exception();
         } else {
             stackTrace = false;
         }
@@ -766,7 +857,9 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
         final DeviceInfo device = mJobService.getDeviceInfo(false);
         final String power = getPowerConfiguration(device);
         final StringBuilder sb = new StringBuilder();
-        final String connectConfiguration = getConnectConfiguration();
+
+        // Don't reset the connection error counters: they are reported by the validate configuration.
+        final String connectConfiguration = getConnectConfiguration(false);
 
         sb.append(dbDump);
         sb.append("\nPower: ");
@@ -803,6 +896,8 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
     // Public methods
     //
 
+    @Override
+    @NonNull
     public Configuration getConfiguration() {
         if (DEBUG) {
             Log.d(LOG_TAG, "getConfiguration");
@@ -827,6 +922,14 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
         final long requestId = iq.getRequestId();
         receivedIQ(requestId);
 
+        synchronized (this) {
+            mPendingRequests.remove(requestId);
+            if (mValidateJob != null) {
+                mValidateJob.cancel();
+                mValidateJob = null;
+            }
+        }
+
         updateConfigurationInternal((OnValidateConfigurationIQ) iq);
         mTwinlifeImpl.onTwinlifeOnline();
 
@@ -839,9 +942,7 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
         flushAssertions();
 
         // If there are pending events, flush them now.
-        if (!mEvents.get().isEmpty()) {
-            sendEvents(true);
-        }
+        sendEvents();
     }
 
     private void onUpdateConfigurationIQ(@NonNull BinaryPacketIQ iq) {
@@ -859,35 +960,36 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
     }
 
     private void updateConfigurationInternal(@NonNull OnValidateConfigurationIQ onValidateConfigurationIQ) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "updateConfigurationInternal: onValidateConfigurationIQ=" + onValidateConfigurationIQ);
+        }
 
-        if (mEnvironmentId == null) {
+        final UUID environmentId = mEnvironmentId;
+        if (environmentId == null) {
             mEnvironmentId = onValidateConfigurationIQ.environmentId;
 
-        } else if (!onValidateConfigurationIQ.environmentId.equals(mEnvironmentId)) {
-            mTwinlifeImpl.assertion(TwinlifeAssertPoint.ENVIRONMENT_ID, AssertPoint.createEnvironmentId(mEnvironmentId)
+        } else if (!onValidateConfigurationIQ.environmentId.equals(environmentId)) {
+            mTwinlifeImpl.assertion(TwinlifeAssertPoint.ENVIRONMENT_ID, AssertPoint.createEnvironmentId(environmentId)
                     .putEnvironmentId(onValidateConfigurationIQ.environmentId));
 
             mEnvironmentId = onValidateConfigurationIQ.environmentId;
         }
 
+        // Refresh the configuration before the TURN credentials expire.
         long ttl = onValidateConfigurationIQ.turnTTL;
-        if (mRefreshJob != null) {
-            mRefreshJob.cancel();
-        }
         if (ttl < MIN_UPDATE_TTL) {
             ttl = MIN_UPDATE_TTL;
         }
-        mRefreshJob = mJobService.scheduleIn("Refresh configuration", this::refreshConfiguration,
-                ttl * 1000 / 2, JobService.Priority.UPDATE);
+        scheduleRefresh(ttl * 1000 / 2);
 
-        Configuration configuration = new Configuration(onValidateConfigurationIQ.turnServers, onValidateConfigurationIQ.hostnames);
+        Configuration configuration = new Configuration(onValidateConfigurationIQ.turnServers, onValidateConfigurationIQ.hostnames, onValidateConfigurationIQ.attributes);
 
         configuration.features = onValidateConfigurationIQ.features;
-        configuration.environmentId = mEnvironmentId;
+        configuration.environmentId = onValidateConfigurationIQ.environmentId;
 
         mConfiguration = configuration;
 
-        mTwinlifeImpl.onUpdateConfiguration(mConfiguration);
+        mTwinlifeImpl.onUpdateConfiguration(configuration);
     }
 
     private void setPushNotificationTokenInternal() {
@@ -899,14 +1001,29 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
 
             return;
         }
-        if (!isSignIn() || mPushNotificationToken == null || mEnvironmentId == null) {
+        if (!isSignIn()) {
+
+            return;
+        }
+
+        final UUID environmentId = mEnvironmentId;
+        final String pushNotificationToken;
+        final String pushNotificationVariant;
+        synchronized (this) {
+            pushNotificationToken = mPushNotificationToken;
+            pushNotificationVariant = mPushNotificationVariant;
+        }
+        if (environmentId == null || pushNotificationToken == null || pushNotificationVariant == null) {
 
             return;
         }
 
         final long requestId = newRequestId();
         SetPushTokenIQ pushTokenIQ = new SetPushTokenIQ(IQ_SET_PUSH_TOKEN_SERIALIZER, requestId,
-                mEnvironmentId, mPushNotificationVariant, mPushNotificationToken);
+                environmentId, pushNotificationVariant, pushNotificationToken);
+        synchronized (this) {
+            mPendingRequests.put(requestId, new PushTokenRequest(pushNotificationVariant, pushNotificationToken));
+        }
         sendDataPacket(pushTokenIQ, DEFAULT_REQUEST_TIMEOUT);
     }
 
@@ -915,10 +1032,20 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
             Log.d(LOG_TAG, "onSetPushNotificationTokenIQ iq=" + iq);
         }
 
-        receivedIQ(iq.getRequestId());
+        final long requestId = iq.getRequestId();
+        receivedIQ(requestId);
 
-        // Now we know the server has our push token.
-        mSetPushNotificationToken = true;
+        synchronized (this) {
+            final PendingRequest pendingRequest = mPendingRequests.remove(requestId);
+            if (pendingRequest instanceof PushTokenRequest) {
+                final PushTokenRequest pushTokenRequest = (PushTokenRequest) pendingRequest;
+
+                // Now we know the server has our push token, unless it was changed while the request was pending.
+                if (pushTokenRequest.token.equals(mPushNotificationToken) && pushTokenRequest.variant.equals(mPushNotificationVariant)) {
+                    mSetPushNotificationToken = true;
+                }
+            }
+        }
     }
 
     private void flushAssertions() {
@@ -932,16 +1059,21 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
                 if (mAssertions.isEmpty()) {
                     return;
                 }
-                assertionIQ = mAssertions.get(0);
-                mAssertions.remove(0);
+                assertionIQ = mAssertions.remove(0);
             }
-            sendDataPacket(assertionIQ, DEFAULT_REQUEST_TIMEOUT);
+            if (sendDataPacket(assertionIQ, DEFAULT_REQUEST_TIMEOUT) != ErrorCode.SUCCESS && !isSignIn()) {
+                // We are disconnected: keep the assertion for the next sign in.
+                synchronized (mAssertions) {
+                    mAssertions.add(0, assertionIQ);
+                }
+                return;
+            }
         }
     }
 
-    private void sendEvents(boolean flush) {
+    private void sendEvents() {
         if (DEBUG) {
-            Log.d(LOG_TAG, "sendEvents: flush=" + flush);
+            Log.d(LOG_TAG, "sendEvents");
         }
 
         if (!isSignIn()) {
@@ -949,15 +1081,14 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
             return;
         }
 
-        if (!flush && mEvents.get().size() < MAX_EVENTS) {
+        final List<Event> events;
+        synchronized (mEvents) {
+            if (mEvents.isEmpty()) {
 
-            return;
-        }
-
-        List<Event> events = mEvents.getAndSet(new ArrayList<>(MAX_EVENTS));
-        if (events.isEmpty()) {
-
-            return;
+                return;
+            }
+            events = new ArrayList<>(mEvents);
+            mEvents.clear();
         }
 
         long requestId = newRequestId();
@@ -1000,29 +1131,40 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
         }
     }
 
+    @Override
     protected void onErrorPacket(@NonNull BinaryErrorPacketIQ iq) {
         if (DEBUG) {
             Log.d(LOG_TAG, "onErrorPacket iq=" + iq);
         }
 
-        receivedIQ(iq.getRequestId());
+        final long requestId = iq.getRequestId();
+        receivedIQ(requestId);
 
-        PendingRequest pendingRequest;
+        final PendingRequest pendingRequest;
         synchronized (this) {
-            pendingRequest = mPendingRequests.remove(iq.getRequestId());
-            if (pendingRequest == null) {
-                return;
-            }
+            pendingRequest = mPendingRequests.remove(requestId);
+        }
+        if (pendingRequest == null) {
+            return;
         }
 
-        // Prepare to send again the events if we failed due to network error.
         final ErrorCode errorCode = iq.getErrorCode();
         if (pendingRequest instanceof FeedbackRequest) {
             final FeedbackRequest feedbackRequest = (FeedbackRequest) pendingRequest;
             feedbackRequest.complete.onGet(errorCode, Boolean.FALSE);
-        } else if (pendingRequest instanceof EventsRequest && (errorCode == ErrorCode.TWINLIFE_OFFLINE || errorCode == ErrorCode.TIMEOUT_ERROR)) {
-            final EventsRequest eventsRequest = (EventsRequest) pendingRequest;
-            mEvents.get().addAll(eventsRequest.events);
+
+        } else if (pendingRequest instanceof EventsRequest) {
+            // Prepare to send again the events if we failed due to network error.
+            if (errorCode == ErrorCode.TWINLIFE_OFFLINE || errorCode == ErrorCode.TIMEOUT_ERROR) {
+                final EventsRequest eventsRequest = (EventsRequest) pendingRequest;
+                synchronized (mEvents) {
+                    mEvents.addAll(0, eventsRequest.events);
+                }
+            }
+
+        } else if (pendingRequest instanceof ValidateRequest) {
+            // Without the response we never get online: try again while we are signed in.
+            scheduleValidateRetry();
         }
     }
 
@@ -1030,15 +1172,9 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
     // Private Methods
     //
 
-    private void gatherInformation(StringBuilder stringBuilder) {
+    private void gatherInformation(@NonNull StringBuilder stringBuilder) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "gatherInformation stringBuilder=" + stringBuilder);
-        }
-
-        PackageInfo packageInfo = mTwinlifeImpl.getPackageInfo();
-        if (packageInfo == null) {
-
-            return;
+            Log.d(LOG_TAG, "gatherInformation");
         }
 
         // Send the default locale to have the language, country, variant, script and extension.
@@ -1047,17 +1183,21 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
         stringBuilder.append("Locale: ");
         stringBuilder.append(locale);
         stringBuilder.append("\n");
-        stringBuilder.append("Package name: ");
-        stringBuilder.append(packageInfo.packageName);
-        stringBuilder.append("\n");
-        stringBuilder.append("Package version: ");
-        stringBuilder.append(packageInfo.versionName);
-        stringBuilder.append(" (");
-        stringBuilder.append(packageInfo.versionCode);
-        stringBuilder.append(")\n");
-        stringBuilder.append("Installer package name: ");
-        stringBuilder.append(packageInfo.installerName);
-        stringBuilder.append("\n");
+
+        PackageInfo packageInfo = mTwinlifeImpl.getPackageInfo();
+        if (packageInfo != null) {
+            stringBuilder.append("Package name: ");
+            stringBuilder.append(packageInfo.packageName);
+            stringBuilder.append("\n");
+            stringBuilder.append("Package version: ");
+            stringBuilder.append(packageInfo.versionName);
+            stringBuilder.append(" (");
+            stringBuilder.append(packageInfo.versionCode);
+            stringBuilder.append(")\n");
+            stringBuilder.append("Installer package name: ");
+            stringBuilder.append(packageInfo.installerName);
+            stringBuilder.append("\n");
+        }
         stringBuilder.append("Board: ");
         stringBuilder.append(Build.BOARD);
         stringBuilder.append("\n");
@@ -1110,15 +1250,81 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
             Log.d(LOG_TAG, "refreshConfiguration");
         }
 
-        if (mRefreshJob != null) {
-            mRefreshJob.cancel();
-        }
-        mRefreshJob = mJobService.scheduleIn("Refresh configuration", this::refreshConfiguration,
-                60 * 1000, JobService.Priority.UPDATE);
+        // Schedule the next refresh in case the response is lost, the response re-schedules it with the server TTL.
+        scheduleRefresh(REFRESH_RETRY_DELAY);
 
         if (Logger.INFO) {
             Logger.info(LOG_TAG, "Refresh configuration");
         }
         updateConfiguration(newRequestId());
+    }
+
+    private void retryValidateConfiguration() {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "retryValidateConfiguration");
+        }
+
+        synchronized (this) {
+            mValidateJob = null;
+        }
+        if (!isSignIn()) {
+
+            return;
+        }
+
+        if (Logger.INFO) {
+            Logger.info(LOG_TAG, "Validate configuration again");
+        }
+        validateConfiguration(newRequestId());
+    }
+
+    private void scheduleRefresh(long delay) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "scheduleRefresh: delay=" + delay);
+        }
+
+        synchronized (this) {
+            if (mRefreshJob != null) {
+                mRefreshJob.cancel();
+            }
+            mRefreshJob = mJobService.scheduleIn("Refresh configuration", this::refreshConfiguration,
+                    delay, JobService.Priority.UPDATE);
+        }
+    }
+
+    private void scheduleValidateRetry() {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "scheduleValidateRetry");
+        }
+
+        if (!isSignIn()) {
+
+            return;
+        }
+
+        synchronized (this) {
+            if (mValidateJob != null) {
+                mValidateJob.cancel();
+            }
+            mValidateJob = mJobService.scheduleIn("Validate configuration", this::retryValidateConfiguration,
+                    VALIDATE_RETRY_DELAY, JobService.Priority.CONNECT);
+        }
+    }
+
+    private void cancelJobs() {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "cancelJobs");
+        }
+
+        synchronized (this) {
+            if (mRefreshJob != null) {
+                mRefreshJob.cancel();
+                mRefreshJob = null;
+            }
+            if (mValidateJob != null) {
+                mValidateJob.cancel();
+                mValidateJob = null;
+            }
+        }
     }
 }

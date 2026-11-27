@@ -37,6 +37,7 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import org.twinlife.twinlife.ConversationService;
 import org.twinlife.twinlife.ErrorCode;
 import org.twinlife.twinlife.BuildConfig;
 import org.twinlife.twinlife.DatabaseIdentifier;
@@ -125,6 +126,19 @@ public class PushTwincodeOperation extends Operation {
             // The descriptor contains a parameter not supported by old versions.
             return connection.operationNotSupported(twincodeDescriptorImpl);
         }
+    }
+
+    /**
+     * The operation expired, check if the descriptor must be updated.
+     * @param descriptor the descriptor associated with the operation.
+     * @return true if the descriptor must have its sent date marked with a failure.
+     */
+    public boolean expire(@NonNull ConversationService.Descriptor descriptor) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "expire: descriptor=" + descriptor);
+        }
+
+        return true;
     }
 
     //

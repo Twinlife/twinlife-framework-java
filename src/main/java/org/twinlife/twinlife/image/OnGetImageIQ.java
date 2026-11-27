@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2020-2024 twinlife SA.
+ *  Copyright (c) 2020-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -129,8 +129,6 @@ class OnGetImageIQ extends BinaryPacketIQ {
             stringBuilder.append(offset);
             stringBuilder.append(" totalSize=");
             stringBuilder.append(totalSize);
-            stringBuilder.append(" offset=");
-            stringBuilder.append(offset);
             stringBuilder.append(" data.length=");
             stringBuilder.append(size);
             stringBuilder.append(" sha.length=");

@@ -22,7 +22,9 @@ import org.twinlife.twinlife.DatabaseCursor;
 import org.twinlife.twinlife.DatabaseException;
 import org.twinlife.twinlife.DatabaseIdentifier;
 import org.twinlife.twinlife.DatabaseObject;
+import org.twinlife.twinlife.DatabaseService;
 import org.twinlife.twinlife.DatabaseTable;
+import org.twinlife.twinlife.ErrorCode;
 import org.twinlife.twinlife.ExportedImageId;
 import org.twinlife.twinlife.ImageId;
 import org.twinlife.twinlife.RepositoryObject;
@@ -49,7 +51,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * - updating the database must be made by the Transaction class by calling `newTransaction()`,
  * - it provides the `Allocator` used by the Transaction class to allocate database identifiers.
  */
-public class DatabaseServiceImpl implements BaseServiceProvider {
+public class DatabaseServiceImpl implements BaseServiceProvider, DatabaseService {
     private static final String LOG_TAG = "DatabaseServiceImpl";
     private static final boolean DEBUG = false;
 
@@ -235,14 +237,14 @@ public class DatabaseServiceImpl implements BaseServiceProvider {
                 serviceProvider.onUpgrade(transaction, oldVersion, newVersion);
                 transaction.commit();
                 if (BuildConfig.ENABLE_EVENT_MONITOR) {
-                    EventMonitor.event("Database upgrade: " + serviceProvider.mService.getServiceName(), startTime);
+                    EventMonitor.event("Database upgrade: " + serviceProvider.getKind(), startTime);
                 }
 
             } catch (DatabaseException dbException) {
                 throw dbException;
 
             } catch (Exception exception) {
-                throw new DatabaseException(exception);
+                throw new DatabaseException(exception, ErrorCode.LIBRARY_ERROR);
             }
         }
         configureDatabase(database);
@@ -266,6 +268,27 @@ public class DatabaseServiceImpl implements BaseServiceProvider {
     }
 
     /**
+     * Open a database snapshot which is only used to read the database content.  The database is not
+     * configured (the journal mode is not changed) so that no journal file is created for the snapshot.
+     *
+     * @param database the database snapshot.
+     */
+    public void onOpenSnapshot(@NonNull Database database) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "onOpenSnapshot database=" + database);
+        }
+
+        mDatabase = database;
+        for (DatabaseServiceProvider serviceProvider : mServiceProviders) {
+            try {
+                serviceProvider.onOpen();
+            } catch (DatabaseException exception) {
+                Log.e(LOG_TAG, "Database exception", exception);
+            }
+        }
+    }
+
+    /**
      * Sync the database by running the WAL checkpoint and switch to DELETE journal mode.
      */
     public void syncDatabase() {
@@ -275,12 +298,16 @@ public class DatabaseServiceImpl implements BaseServiceProvider {
 
         // Before a database backup/migration, we must checkpoint the WAL file
         // and also change the journal mode to DELETE to put the database in correct state.
+        // Take the database lock: the journal mode cannot be changed while a transaction is running.
+        lock();
         try {
             mDatabase.execSQL("PRAGMA wal_checkpoint(FULL)");
             mDatabase.execSQL("PRAGMA journal_mode = DELETE");
 
         } catch (Exception exception) {
             Log.e(LOG_TAG, "Database exception", exception);
+        } finally {
+            unlock();
         }
     }
 
@@ -316,8 +343,9 @@ public class DatabaseServiceImpl implements BaseServiceProvider {
             // so applying it here makes the DB unreadable on both.
             // It will be needed here and in Cipher5Hook when we enable it on iOS.
 
-            // Make sure the snapshot is synced when we detach it.
-            mDatabase.execSQL("PRAGMA snapshot.journal_mode = DELETE");
+            // Keep the rollback journal in memory: the snapshot is complete when we detach it and
+            // no journal file is created (a snapshot which is not complete is dropped by the caller).
+            mDatabase.execSQL("PRAGMA snapshot.journal_mode = MEMORY");
 
             mDatabase.execSQL("SELECT sqlcipher_export('snapshot');");
             mDatabase.execSQL("PRAGMA snapshot.user_version = " + userVersion);
@@ -364,7 +392,7 @@ public class DatabaseServiceImpl implements BaseServiceProvider {
         try (DatabaseCursor cursor = mDatabase.rawQuery("PRAGMA journal_mode;", null)) {
             if (cursor.moveToNext()) {
                 String mode = cursor.getString(0);
-                Log.e(LOG_TAG, "Journal mode: " + mode);
+                Log.i(LOG_TAG, "Journal mode: " + mode);
             }
 
         } catch (Exception exception) {
@@ -439,6 +467,28 @@ public class DatabaseServiceImpl implements BaseServiceProvider {
     }
 
     /**
+     * Put in the cache the database object instance unless another instance is already present
+     * (it could be added by another thread loading the same object).
+     *
+     * @param object the database object to add in the cache.
+     * @return the instance which is in the cache.
+     */
+    @NonNull
+    private DatabaseObject putCacheIfAbsent(@NonNull DatabaseObject object) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "putCacheIfAbsent: object=" + object);
+        }
+
+        final DatabaseIdentifier id = object.getDatabaseId();
+        final DatabaseObject current = mCache.putIfAbsent(id, object);
+        if (current != null) {
+            return current;
+        }
+        mIdCache.put(object.getId(), id);
+        return object;
+    }
+
+    /**
      * Remove from the cache the database object with the given database identifier.
      *
      * @param identifier the database identifier.
@@ -450,7 +500,7 @@ public class DatabaseServiceImpl implements BaseServiceProvider {
 
         final DatabaseObject object = mCache.remove(identifier);
         if (object != null) {
-            mIdCache.remove(object.getId());
+            mIdCache.remove(object.getId(), identifier);
         }
     }
 
@@ -480,7 +530,7 @@ public class DatabaseServiceImpl implements BaseServiceProvider {
         final Set<DatabaseIdentifier> keys = mCache.keySet();
         for (DatabaseIdentifier id : keys) {
             if (schemaId.equals(id.getSchemaId())) {
-                mCache.remove(id);
+                evictCache(id);
             }
         }
     }
@@ -512,18 +562,26 @@ public class DatabaseServiceImpl implements BaseServiceProvider {
             return null;
         }
 
-        DatabaseIdentifier identifier = new DatabaseIdentifier(mTwincodeInboundFactory, cursor.getLong(offset));
+        final DatabaseIdentifier identifier = new DatabaseIdentifier(mTwincodeInboundFactory, cursor.getLong(offset));
         DatabaseObject object = getCache(identifier);
-        TwincodeInbound result;
         if (object == null) {
-            result = mTwincodeInboundFactory.createObject(identifier, cursor, offset + 1);
-            if (result != null) {
-                putCache(result);
+            final TwincodeInbound result = mTwincodeInboundFactory.createObject(identifier, cursor, offset + 1);
+            if (result == null) {
+                return null;
             }
-        } else {
-            result = (TwincodeInbound) object;
-            mTwincodeInboundFactory.loadObject(result, cursor, offset + 1);
+
+            // Another thread could have loaded the same twincode: keep the instance in the cache.
+            object = putCacheIfAbsent(result);
+            if (object == result) {
+                return result;
+            }
         }
+        if (!(object instanceof TwincodeInbound)) {
+            return null;
+        }
+
+        final TwincodeInbound result = (TwincodeInbound) object;
+        mTwincodeInboundFactory.loadObject(result, cursor, offset + 1);
         return result;
     }
 
@@ -629,18 +687,26 @@ public class DatabaseServiceImpl implements BaseServiceProvider {
             return null;
         }
 
-        DatabaseIdentifier identifier = new DatabaseIdentifier(mTwincodeOutboundFactory, cursor.getLong(offset));
+        final DatabaseIdentifier identifier = new DatabaseIdentifier(mTwincodeOutboundFactory, cursor.getLong(offset));
         DatabaseObject object = getCache(identifier);
-        TwincodeOutbound result;
         if (object == null) {
-            result = mTwincodeOutboundFactory.createObject(identifier, cursor, offset + 1);
-            if (result != null) {
-                putCache(result);
+            final TwincodeOutbound result = mTwincodeOutboundFactory.createObject(identifier, cursor, offset + 1);
+            if (result == null) {
+                return null;
             }
-        } else {
-            result = (TwincodeOutbound) object;
-            mTwincodeOutboundFactory.loadObject(result, cursor, offset + 1);
+
+            // Another thread could have loaded the same twincode: keep the instance in the cache.
+            object = putCacheIfAbsent(result);
+            if (object == result) {
+                return result;
+            }
         }
+        if (!(object instanceof TwincodeOutbound)) {
+            return null;
+        }
+
+        final TwincodeOutbound result = (TwincodeOutbound) object;
+        mTwincodeOutboundFactory.loadObject(result, cursor, offset + 1);
         return result;
     }
 

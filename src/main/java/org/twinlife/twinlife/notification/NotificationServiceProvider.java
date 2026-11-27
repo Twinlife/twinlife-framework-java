@@ -23,6 +23,7 @@ import org.twinlife.twinlife.ConversationService.AnnotationType;
 import org.twinlife.twinlife.DatabaseCursor;
 import org.twinlife.twinlife.DatabaseException;
 import org.twinlife.twinlife.DatabaseIdentifier;
+import org.twinlife.twinlife.DatabaseService;
 import org.twinlife.twinlife.DatabaseTable;
 import org.twinlife.twinlife.Filter;
 import org.twinlife.twinlife.Notification;
@@ -33,7 +34,6 @@ import org.twinlife.twinlife.TwincodeOutbound;
 import org.twinlife.twinlife.conversation.ConversationServiceProvider;
 import org.twinlife.twinlife.database.Columns;
 import org.twinlife.twinlife.database.DatabaseObjectFactory;
-import org.twinlife.twinlife.database.DatabaseServiceImpl;
 import org.twinlife.twinlife.database.DatabaseServiceProvider;
 import org.twinlife.twinlife.database.NotificationsCleaner;
 import org.twinlife.twinlife.database.QueryBuilder;
@@ -84,21 +84,34 @@ public class NotificationServiceProvider extends DatabaseServiceProvider impleme
     private static final String NOTIFICATION_CREATE_INDEX_2 =
             "CREATE INDEX IF NOT EXISTS idx_creationDate_notification ON notification (creationDate)";
 
+    /**
+     * The observer notified by the notification service provider.
+     */
+    interface Observer extends DatabaseService.Observer {
+
+        /**
+         * The notifications were deleted from the database.
+         *
+         * @param notificationIds the list of notification identifiers.
+         */
+        void notifyCanceled(@NonNull List<Long> notificationIds);
+    }
+
     @NonNull
-    private final NotificationServiceImpl mService;
+    private final Observer mNotificationObserver;
 
     //
     // Implement BaseServiceProvider interface
     //
 
-    NotificationServiceProvider(@NonNull NotificationServiceImpl service,
-                                @NonNull DatabaseServiceImpl database) {
-        super(service, database, NOTIFICATION_TABLE, DatabaseTable.TABLE_NOTIFICATION);
+    NotificationServiceProvider(@NonNull Observer observer,
+                                @NonNull DatabaseService database) {
+        super(observer, database, NOTIFICATION_TABLE, DatabaseTable.TABLE_NOTIFICATION);
         if (DEBUG) {
-            Log.d(LOG_TAG, "NotificationServiceProvider: service=" + service);
+            Log.d(LOG_TAG, "NotificationServiceProvider: observer=" + observer);
         }
 
-        mService = service;
+        mNotificationObserver = observer;
     }
 
     //
@@ -276,7 +289,7 @@ public class NotificationServiceProvider extends DatabaseServiceProvider impleme
         }
 
         if (!deletedNotifications.isEmpty()) {
-            mService.notifyCanceled(deletedNotifications);
+            mNotificationObserver.notifyCanceled(deletedNotifications);
         }
     }
 
@@ -306,7 +319,7 @@ public class NotificationServiceProvider extends DatabaseServiceProvider impleme
             return createObject(identifier, cursor, 1);
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mNotificationObserver.onDatabaseException(exception);
             return null;
         }
     }
@@ -372,7 +385,7 @@ public class NotificationServiceProvider extends DatabaseServiceProvider impleme
                 }
             }
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mNotificationObserver.onDatabaseException(exception);
         }
 
         // There are some obsolete notifications: delete them.
@@ -382,7 +395,7 @@ public class NotificationServiceProvider extends DatabaseServiceProvider impleme
                 transaction.commit();
 
             } catch (Exception exception) {
-                mService.onDatabaseException(exception);
+                mNotificationObserver.onDatabaseException(exception);
             }
         }
 
@@ -413,7 +426,7 @@ public class NotificationServiceProvider extends DatabaseServiceProvider impleme
             }
 
         } catch (DatabaseException exception) {
-            mService.onDatabaseException(exception);
+            mNotificationObserver.onDatabaseException(exception);
         }
 
 
@@ -479,7 +492,7 @@ public class NotificationServiceProvider extends DatabaseServiceProvider impleme
                     descriptorId,0, annotatingUser, annotationType, annotationValue);
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mNotificationObserver.onDatabaseException(exception);
         }
         return null;
     }
@@ -497,7 +510,7 @@ public class NotificationServiceProvider extends DatabaseServiceProvider impleme
             transaction.commit();
 
         } catch (Exception exception) {
-            mService.onDatabaseException(exception);
+            mNotificationObserver.onDatabaseException(exception);
         }
     }
 
@@ -511,7 +524,7 @@ public class NotificationServiceProvider extends DatabaseServiceProvider impleme
             transaction.commit();
 
         } catch (Exception ex) {
-            mService.onDatabaseException(ex);
+            mNotificationObserver.onDatabaseException(ex);
         }
     }
 

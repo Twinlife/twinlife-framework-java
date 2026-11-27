@@ -193,10 +193,10 @@ public interface TwinlifeContext {
     @NonNull
     Map<String, ServiceStats> getServiceStats();
 
-    @Nullable
+    @NonNull
     File getFilesDir();
 
-    @Nullable
+    @NonNull
     File getCacheDir();
 
     @NonNull

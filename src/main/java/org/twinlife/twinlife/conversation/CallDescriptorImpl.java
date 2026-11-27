@@ -221,7 +221,7 @@ class CallDescriptorImpl extends DescriptorImpl implements ConversationService.C
 
     @Override
     @Nullable
-    String serialize() {
+    protected String serialize() {
 
         return Integer.toString(fromTerminateReason(mTerminateReason));
     }
@@ -278,7 +278,7 @@ class CallDescriptorImpl extends DescriptorImpl implements ConversationService.C
     }
 
     @Override
-    int getFlags() {
+    protected int getFlags() {
         int result = mVideo ? FLAG_VIDEO : 0;
         result |= mIncomingCall ? FLAG_INCOMING_CALL : 0;
         result |= mAcceptedCall ? FLAG_ACCEPTED_CALL : 0;
@@ -286,7 +286,7 @@ class CallDescriptorImpl extends DescriptorImpl implements ConversationService.C
         return result;
     }
 
-    long getValue() {
+    protected long getValue() {
 
         return mDuration;
     }

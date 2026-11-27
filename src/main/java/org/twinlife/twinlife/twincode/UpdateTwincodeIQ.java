@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2020-2024 twinlife SA.
+ *  Copyright (c) 2020-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -19,6 +19,7 @@ import org.twinlife.twinlife.Encoder;
 import org.twinlife.twinlife.Serializer;
 import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.SerializerFactory;
+import org.twinlife.twinlife.Twincode;
 import org.twinlife.twinlife.util.BinaryPacketIQ;
 
 import java.util.ArrayList;
@@ -78,7 +79,7 @@ public class UpdateTwincodeIQ extends BinaryPacketIQ {
             if (updateTwincodeIQ.deleteAttributeNames == null) {
                 encoder.writeInt(0);
             } else {
-                encoder.writeInt(updateTwincodeIQ.deleteAttributeNames.size());
+                encoder.writeLength(updateTwincodeIQ.deleteAttributeNames.size(), Twincode.MAX_ATTRIBUTE_COUNT);
                 for (String name : updateTwincodeIQ.deleteAttributeNames) {
                     encoder.writeString(name);
                 }
@@ -95,7 +96,7 @@ public class UpdateTwincodeIQ extends BinaryPacketIQ {
 
             UUID twincodeId = decoder.readUUID();
             List<BaseService.AttributeNameValue> attributes = deserializeAttributeList(decoder);
-            int deleteCount = decoder.readInt();
+            int deleteCount = decoder.readLength(Twincode.MAX_ATTRIBUTE_COUNT);
             List<String> deleteAttributeNames = null;
             if (deleteCount > 0) {
                 deleteAttributeNames = new ArrayList<>(deleteCount);

@@ -72,13 +72,13 @@ public abstract class DataChannelHandler implements PeerConnectionService.DataCh
         if (key.isSerializer(PeerCallServiceImpl.IQ_SESSION_UPDATE_SERIALIZER)) {
             final BinaryPacketIQ iq = (BinaryPacketIQ) PeerCallServiceImpl.IQ_SESSION_UPDATE_SERIALIZER.deserialize(peerConnectionService.getSerializerFactoryImpl(), binaryDecoder);
             peerConnectionService.incrementStat(peerConnectionId, StatType.IQ_RECEIVE_SET_COUNT);
-            onSessionUpdateIQ(iq, peerConnectionService);
+            onSessionUpdateIQ(iq, peerConnectionService, peerConnectionId);
             return true;
 
         } else if (key.isSerializer(PeerCallServiceImpl.IQ_TRANSPORT_INFO_SERIALIZER)) {
             final BinaryPacketIQ iq = (BinaryPacketIQ) PeerCallServiceImpl.IQ_TRANSPORT_INFO_SERIALIZER.deserialize(peerConnectionService.getSerializerFactoryImpl(), binaryDecoder);
             peerConnectionService.incrementStat(peerConnectionId, StatType.IQ_RECEIVE_SET_COUNT);
-            onTransportInfoIQ(iq, peerConnectionService);
+            onTransportInfoIQ(iq, peerConnectionService, peerConnectionId);
             return true;
 
         } else if (key.isSerializer(PeerCallServiceImpl.IQ_ON_SESSION_UPDATE_SERIALIZER)) {
@@ -105,8 +105,8 @@ public abstract class DataChannelHandler implements PeerConnectionService.DataCh
         mSerializerFactory = serializerFactory;
 
         // Set IQ listeners to handle WebRTC SDP exchanges through data-channel when we are connected.
-        addPacketListener(PeerCallServiceImpl.IQ_SESSION_UPDATE_SERIALIZER, (iq) -> onSessionUpdateIQ(iq, mPeerConnectionService));
-        addPacketListener(PeerCallServiceImpl.IQ_TRANSPORT_INFO_SERIALIZER, (iq) -> onTransportInfoIQ(iq, mPeerConnectionService));
+        addPacketListener(PeerCallServiceImpl.IQ_SESSION_UPDATE_SERIALIZER, (iq) -> onSessionUpdateIQ(iq, mPeerConnectionService, mPeerConnectionId));
+        addPacketListener(PeerCallServiceImpl.IQ_TRANSPORT_INFO_SERIALIZER, (iq) -> onTransportInfoIQ(iq, mPeerConnectionService, mPeerConnectionId));
         addPacketListener(PeerCallServiceImpl.IQ_ON_SESSION_UPDATE_SERIALIZER, (iq) -> onAckSDPIQ(iq, mPeerConnectionService, mPeerConnectionId));
         addPacketListener(PeerCallServiceImpl.IQ_ON_TRANSPORT_INFO_SERIALIZER, (iq) -> onAckSDPIQ(iq, mPeerConnectionService, mPeerConnectionId));
     }
@@ -240,7 +240,7 @@ public abstract class DataChannelHandler implements PeerConnectionService.DataCh
         return true;
     }
 
-    private static void onSessionUpdateIQ(@NonNull BinaryPacketIQ iq, @NonNull PeerConnectionServiceImpl peerConnectionService) {
+    private static void onSessionUpdateIQ(@NonNull BinaryPacketIQ iq, @NonNull PeerConnectionServiceImpl peerConnectionService, @Nullable UUID peerConnectionId) {
         if (DEBUG) {
             Log.d(LOG_TAG, "onSessionUpdateIQ: iq=" + iq);
         }
@@ -249,8 +249,11 @@ public abstract class DataChannelHandler implements PeerConnectionService.DataCh
             return;
         }
 
-        // Send the ACK immediately.
+        // Send the ACK immediately if the sessionId is correct (otherwise, drop).
         final SessionUpdateIQ sessionUpdateIQ = (SessionUpdateIQ) iq;
+        if (!sessionUpdateIQ.sessionId.equals(peerConnectionId)) {
+            return;
+        }
         peerConnectionService.sendPacket(sessionUpdateIQ.sessionId, StatType.IQ_RESULT_SDP_UPDATE, new BinaryErrorPacketIQ(PeerCallServiceImpl.IQ_ON_SESSION_UPDATE_SERIALIZER, iq, ErrorCode.SUCCESS));
 
         final SdpType type = sessionUpdateIQ.getType();
@@ -259,7 +262,7 @@ public abstract class DataChannelHandler implements PeerConnectionService.DataCh
         peerConnectionService.onSessionUpdate(sessionUpdateIQ.sessionId, type, sdp, sequenceId);
     }
 
-    private static void onTransportInfoIQ(@NonNull BinaryPacketIQ iq, @NonNull PeerConnectionServiceImpl peerConnectionService) {
+    private static void onTransportInfoIQ(@NonNull BinaryPacketIQ iq, @NonNull PeerConnectionServiceImpl peerConnectionService, @Nullable UUID peerConnectionId) {
         if (DEBUG) {
             Log.d(LOG_TAG, "onTransportInfoIQ: iq=" + iq);
         }
@@ -268,15 +271,18 @@ public abstract class DataChannelHandler implements PeerConnectionService.DataCh
             return;
         }
 
-        // Send the ACK immediately.
+        // Send the ACK immediately if the sessionId is correct (otherwise, drop).
         final TransportInfoIQ transportInfoIQ = (TransportInfoIQ) iq;
+        if (!transportInfoIQ.getSessionId().equals(peerConnectionId)) {
+            return;
+        }
         peerConnectionService.sendPacket(transportInfoIQ.getSessionId(), StatType.IQ_RESULT_SDP_TRANSPORT_INFO, new BinaryErrorPacketIQ(PeerCallServiceImpl.IQ_ON_TRANSPORT_INFO_SERIALIZER, iq, ErrorCode.SUCCESS));
 
         final Sdp sdp = transportInfoIQ.getSdp();
         peerConnectionService.onTransportInfo(transportInfoIQ.getSessionId(), sdp);
     }
 
-    private static void onAckSDPIQ(@NonNull BinaryPacketIQ iq, @NonNull PeerConnectionServiceImpl peerConnectionService, @NonNull UUID peerConnectionId) {
+    private static void onAckSDPIQ(@NonNull BinaryPacketIQ iq, @NonNull PeerConnectionServiceImpl peerConnectionService, @Nullable UUID peerConnectionId) {
         if (DEBUG) {
             Log.d(LOG_TAG, "onAckSDPIQ: iq=" + iq);
         }

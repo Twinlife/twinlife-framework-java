@@ -17,6 +17,7 @@ import org.twinlife.twinlife.BaseService;
 import org.twinlife.twinlife.RepositoryObject;
 import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.backup.BackupHandler;
+import org.twinlife.twinlife.backup.BackupSnapshot;
 import org.twinlife.twinlife.backup.VerifyResult;
 import org.twinlife.twinlife.repository.RepositoryServiceImpl;
 import org.twinlife.twinlife.util.BinaryDecoder;
@@ -58,12 +59,12 @@ public class RepositoryObjectHandler extends BackupHandler<RepositoryObject> {
     }
 
     @Override
-    public void backup(@NonNull BinaryEncoder encoder) throws SerializerException {
+    public void backup(@NonNull BinaryEncoder encoder, @NonNull BackupSnapshot snapshot) throws SerializerException {
         if (DEBUG) {
             Log.d(LOG_TAG, "backup: encoder=" + encoder);
         }
 
-        List<RepositoryObject> objects = mRepositoryService.getLocalObjects(mSupportedSchemaIds);
+        List<RepositoryObject> objects = snapshot.getObjects(mSupportedSchemaIds);
 
         for (RepositoryObject object : objects) {
             encoder.writeUUID(SCHEMA_ID);
@@ -71,7 +72,7 @@ public class RepositoryObjectHandler extends BackupHandler<RepositoryObject> {
             encoder.writeUUID(object.getDatabaseId().getSchemaId());
             encoder.writeLong(object.getDatabaseId().getId());
             encoder.writeUUID(object.getId());
-            encoder.writeLong(object.getModificationDate()); // TODO BKP: creation date
+            encoder.writeLong(object.getCreationDate());
             encoder.writeLong(object.getModificationDate());
             //TODO BKP: flags?
             encoder.writeAttributes(object.getAttributes(true));

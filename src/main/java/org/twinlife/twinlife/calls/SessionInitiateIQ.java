@@ -61,7 +61,7 @@ class SessionInitiateIQ extends BinaryPacketIQ {
     static final int OFFER_DATA  = 0x01;
     static final int OFFER_AUDIO = 0x02;
     static final int OFFER_VIDEO = 0x04;
-    static final int OFFER_VIDEO_BELL = 0x08;
+    static final int OFFER_TRANSFER_TAKE_CALL = 0x08; // With OFFER_TRANSFER: the sender wants to take over the receiver's active call (added in 2.0, was OFFER_VIDEO_BELL before).
     static final int OFFER_GROUP_CALL = 0x10;
     static final int OFFER_ANSWER = 0x20;          // The SDP is an answer
     static final int OFFER_COMPRESSED = 0x40;      // Indicates the SDP is compressed.

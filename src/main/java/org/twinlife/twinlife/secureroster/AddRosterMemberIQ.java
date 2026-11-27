@@ -14,6 +14,7 @@ import androidx.annotation.Nullable;
 import org.twinlife.twinlife.BuildConfig;
 import org.twinlife.twinlife.Decoder;
 import org.twinlife.twinlife.Encoder;
+import org.twinlife.twinlife.SecureRoster;
 import org.twinlife.twinlife.SerializerException;
 import org.twinlife.twinlife.SerializerFactory;
 
@@ -65,7 +66,7 @@ class AddRosterMemberIQ extends SecureRosterIQ {
 
             final AddRosterMemberIQ addRosterMemberIQ = (AddRosterMemberIQ) object;
             encoder.writeUUID(addRosterMemberIQ.signingKeyId);
-            encoder.writeInt(addRosterMemberIQ.members.size());
+            encoder.writeLength(addRosterMemberIQ.members.size(), SecureRoster.MAX_MEMBER_COUNT);
             for (MemberInfo member : addRosterMemberIQ.members) {
                 encoder.writeUUID(member.newMemberTwincodeId);
                 encoder.writeLong(member.newMemberPermission);
@@ -87,7 +88,7 @@ class AddRosterMemberIQ extends SecureRosterIQ {
             final SecureRosterIQ secureRosterIQ = (SecureRosterIQ) super.deserialize(serializerFactory, decoder);
 
             final UUID signingKeyId = decoder.readUUID();
-            int memberCount = decoder.readInt();
+            int memberCount = decoder.readLength(SecureRoster.MAX_MEMBER_COUNT);
             final List<MemberInfo> members = new ArrayList<>(memberCount);
             while (memberCount > 0) {
                 memberCount--;
@@ -144,8 +145,6 @@ class AddRosterMemberIQ extends SecureRosterIQ {
         if (BuildConfig.ENABLE_DUMP) {
             super.appendTo(stringBuilder);
 
-            stringBuilder.append(" rosterId=");
-            stringBuilder.append(rosterId);
             stringBuilder.append(" signingKeyId=");
             stringBuilder.append(signingKeyId);
             stringBuilder.append(" members=");

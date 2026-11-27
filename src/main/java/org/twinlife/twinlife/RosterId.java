@@ -9,16 +9,40 @@
 package org.twinlife.twinlife;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import org.twinlife.twinlife.util.Utils;
 
 import java.util.UUID;
 
 /**
- * A roster member with its twincode, permission and public key.
+ * A roster id with its schema id.
  */
 public class RosterId {
 
+    @NonNull
     public final UUID id;
+    @NonNull
     public final UUID schemaId;
+
+    @Nullable
+    public static RosterId create(@Nullable String rosterId) {
+
+        if (rosterId == null) {
+            return null;
+        }
+        final String[] parts = rosterId.split(":");
+        if (parts.length != 2) {
+            return null;
+        }
+        final UUID id = Utils.toUUID(parts[0]);
+        final UUID schemaId = Utils.toUUID(parts[1]);
+        if (id == null || schemaId == null) {
+            return null;
+        }
+
+        return new RosterId(id, schemaId);
+    }
 
     public RosterId(@NonNull UUID id, @NonNull UUID schemaId) {
 
@@ -26,13 +50,10 @@ public class RosterId {
         this.schemaId = schemaId;
     }
 
-    public RosterId(@NonNull String value) {
-        String[] parts = value.split(":");
-        if (parts.length == 2) {
-            this.id = UUID.fromString(parts[0]);
-            this.schemaId = UUID.fromString(parts[1]);
-        } else {
-            throw new IllegalArgumentException("Invalid RosterId value: " + value);
-        }
+    @Override
+    @NonNull
+    public String toString() {
+
+        return id + ":" + schemaId;
     }
 }

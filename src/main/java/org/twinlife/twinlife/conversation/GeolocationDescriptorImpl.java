@@ -261,7 +261,9 @@ public class GeolocationDescriptorImpl extends DescriptorImpl implements Convers
         mAltitude = extractDouble(args, 2, 0);
         mMapLongitudeDelta = extractDouble(args, 3, 0);
         mMapLatitudeDelta = extractDouble(args, 4, 0);
-        mLocalMapPath = extractString(args, 5, null);
+        // A null path was saved as "null" by the previous implementation and it is now saved as an empty string.
+        final String localMapPath = extractString(args, 5, null);
+        mLocalMapPath = localMapPath == null || localMapPath.isEmpty() || "null".equals(localMapPath) ? null : localMapPath;
         mUpdated = (flags & FLAG_UPDATED) != 0;
         mCopyAllowed = (flags & FLAG_COPY_ALLOWED) != 0;
     }
@@ -278,7 +280,7 @@ public class GeolocationDescriptorImpl extends DescriptorImpl implements Convers
     }
 
     @Override
-    int getFlags() {
+    protected int getFlags() {
 
         return mCopyAllowed ? FLAG_COPY_ALLOWED : 0;
     }
@@ -425,11 +427,21 @@ public class GeolocationDescriptorImpl extends DescriptorImpl implements Convers
 
     @Override
     @Nullable
-    String serialize() {
+    protected String serialize() {
 
-        return mLongitude + FIELD_SEPARATOR + mLatitude + FIELD_SEPARATOR + mAltitude
-                + FIELD_SEPARATOR + mMapLongitudeDelta + FIELD_SEPARATOR + mMapLatitudeDelta
-                + FIELD_SEPARATOR + mLocalMapPath;
+        final StringBuilder sb = new StringBuilder();
+        sb.append(mLongitude);
+        sb.append(FIELD_SEPARATOR);
+        sb.append(mLatitude);
+        sb.append(FIELD_SEPARATOR);
+        sb.append(mAltitude);
+        sb.append(FIELD_SEPARATOR);
+        sb.append(mMapLongitudeDelta);
+        sb.append(FIELD_SEPARATOR);
+        sb.append(mMapLatitudeDelta);
+        sb.append(FIELD_SEPARATOR);
+        appendString(sb, mLocalMapPath);
+        return sb.toString();
     }
 
     @Override
