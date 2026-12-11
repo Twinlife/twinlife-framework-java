@@ -4296,12 +4296,7 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         // This peer has gone or was revoked, there is no need to try again nor to keep the conversation.
         // Inform the upper layer so that the conversation is cleaned.
         if (terminateReason == TerminateReason.REVOKED) {
-            EventMonitor.info(LOG_TAG, "Peer ", conversationImpl.getPeerTwincodeOutboundId(), " is ", terminateReason);
-            deleteConversation(conversationImpl);
-
-            for (ConversationService.ServiceObserver serviceObserver : getServiceObservers()) {
-                mTwinlifeExecutor.execute(() -> serviceObserver.onRevoked(conversationImpl));
-            }
+            revokeConversation(conversationImpl);
             return;
         }
 
@@ -4354,6 +4349,25 @@ public class ConversationServiceImpl extends BaseServiceImpl<ConversationService
         }
         EventMonitor.info(LOG_TAG,"Close ", conversationImpl.getPeerTwincodeOutboundId(), " retry in ", conversationImpl.getDelay());
         mScheduler.scheduleConversationOperations(conversationImpl);
+    }
+
+    /**
+     * The peer has gone or was revoked: delete the conversation and inform the upper layer
+     * so that the conversation is cleaned.
+     *
+     * @param conversationImpl the conversation whose peer is revoked.
+     */
+    void revokeConversation(@NonNull ConversationImpl conversationImpl) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "revokeConversation: conversationImpl=" + conversationImpl);
+        }
+
+        EventMonitor.info(LOG_TAG, "Peer ", conversationImpl.getPeerTwincodeOutboundId(), " is ", TerminateReason.REVOKED);
+        deleteConversation(conversationImpl);
+
+        for (ConversationService.ServiceObserver serviceObserver : getServiceObservers()) {
+            mTwinlifeExecutor.execute(() -> serviceObserver.onRevoked(conversationImpl));
+        }
     }
 
     @NonNull

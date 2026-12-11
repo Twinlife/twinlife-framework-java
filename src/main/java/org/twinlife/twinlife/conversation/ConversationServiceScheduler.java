@@ -12,12 +12,16 @@
 package org.twinlife.twinlife.conversation;
 
 import android.util.Log;
+import android.util.Pair;
 
 import org.twinlife.twinlife.BuildConfig;
 import org.twinlife.twinlife.ConversationService;
 import org.twinlife.twinlife.DatabaseIdentifier;
 import org.twinlife.twinlife.ErrorCode;
 import org.twinlife.twinlife.JobService;
+import org.twinlife.twinlife.PeerCallService;
+import org.twinlife.twinlife.PeerCallService.SessionPriority;
+import org.twinlife.twinlife.PeerCallService.SessionTarget;
 import org.twinlife.twinlife.PushNotificationContent;
 import org.twinlife.twinlife.TerminateReason;
 import org.twinlife.twinlife.TwinlifeImpl;
@@ -25,6 +29,7 @@ import org.twinlife.twinlife.ConversationService.Conversation;
 import org.twinlife.twinlife.conversation.ConversationConnection.State;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -32,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
@@ -45,30 +51,48 @@ import androidx.annotation.Nullable;
  * loadOperations() is called during startup to get the pending operations from the database.
  * prepareOperationsBeforeSchedule() is then called once we are connected to the Twinlife server.
  * It retrieves the conversation objects and prepares to schedule the operations.  It also handles
- * the askConversationSynchronizeWithConversation() during the Twinlife re-connection phase.
+ * the askConversationSynchronize() during the Twinlife re-connection phase.
  * scheduleOperations() is then called to decide which conversation operations to execute.
  * <p>
- * 2. P2P connection
- * Before starting an outgoing P2P connection, the prepareNotificationWithConversation() method
+ * 2. Scheduling
+ * For the conversations that need a P2P connection, scheduleOperations() first asks the server with
+ * a session-prepare whether the peers can be reached.  The outgoing P2P connections are then created
+ * from onSessionPrepare() for the peers that have a positive priority, the highest priority first and
+ * within the limit of active P2P connections.  A negative priority means the peer is revoked and
+ * the conversation is deleted.  A zero priority means the peer cannot be awakened: the conversation
+ * is tried again later and the peer is asked to synchronize as when a P2P connection is closed.
+ * <p>
+ * The scheduler does not create outgoing P2P connections before the next schedule time: it is set
+ * 500ms after a P2P connection is closed, after the first P2P connection is opened and after we get
+ * online in background.  When scheduleOperations() is called before that time, it only handles the
+ * active conversations and it setups the job to run again at that time.  This delay only applies to
+ * the scheduler: scheduleConversationOperations(), which is used when an operation is added for
+ * a conversation, creates the P2P connection immediately if the limit is not reached.
+ * <p>
+ * 3. P2P connection
+ * Before starting an outgoing P2P connection, the prepareNotification() method
  * builds the notification object that indicates what operations are queued.  The list of active
  * operations is updated.
  * <p>
- * When a P2P connection is started, the startOperationsWithConversation() must be called to
+ * When a P2P connection is started, the startOperation() must be called to
  * tell the scheduler there are some active P2P connection and operations.  If the P2P connection
  * is opened, the scheduler will let the conversation service execute the operations (if any).
  * The list of conversations with an opened P2P connection is updated.
  * <p>
  * When a P2P connection is closed (successfully, with error, with timeout, ...), the scheduler
- * must also be notified through the closeWithConversation() method.  It is then able to schedule
+ * must also be notified through the close() method.  It is then able to schedule
  * a new P2P connection if necessary.  The list of opened conversations is updated, the active
- * operations is also updated.
+ * operations is also updated.  The pending operations are put back in the waiting queue with
+ * a deadline that depends on the retry delay of the conversation.
  * <p>
- * While the P2P connection is opened, the getFirstOperationWithConversationId() method is used
- * to get the first operation to execute.  The getOperationWithConversation() is then used when
- * the result IQ is processed and the operation is removed with removeOperation().
+ * While the P2P connection is opened, the getFirstOperation() method is used
+ * to get the first operation to execute.  The getOperation() is then used when
+ * the result IQ is processed and the operation is removed with finishOperation() which
+ * executes the next operation.
  * <p>
  * While the list of conversations with opened P2P connection is not empty, a job is scheduled
- * every 5 second to look at idle P2P connection and close them.
+ * 10 seconds after the first P2P connection is opened and then every 5 seconds to look at
+ * idle P2P connection and close them.
  */
 public class ConversationServiceScheduler implements JobService.Observer {
 
@@ -87,9 +111,19 @@ public class ConversationServiceScheduler implements JobService.Observer {
     private static final int IDLE_CHECK_DELAY = 5 * 1000; // Then, other check for idle P2P connection each 5000 ms.
     private static final int DELAY_AFTER_ONLINE = 500; // ms to wait after we get online to schedule operations
     private static final int DELAY_BEFORE_SCHEDULE = 500; // ms to wait after scheduling again some operations
+    private static final int DELAY_SCHEDULE_PENDING = 100; // ms to wait to schedule the other pending operations
     private static final long EXPIRATION_DELAY = 14 * 24 * 3600 * 1000; // ms (14 days)
+    private static final int DELAY_BETWEEN_CONNECT = 50; // ms to wait between two outgoing P2P connections
+
+    // Special priority returned by the server when the peer twincode has expired.
+    private static final int PRIORITY_REVOKED = -2;
+
+    // Maximum number of conversations that are checked by a single session-prepare request.
+    private static final int MAX_SESSION_PREPARE_CONVERSATIONS = 64;
+    private static final int SESSION_PREPARE_RETRY_DELAY = 10 * 1000; // ms to wait after a session-prepare timeout
 
     private final ConversationServiceImpl mConversationService;
+    private final PeerCallService mPeerCallService;
     private final JobService mJobService;
     private final ScheduledExecutorService mExecutor;
     private final ConversationServiceProvider mServiceProvider;
@@ -102,8 +136,13 @@ public class ConversationServiceScheduler implements JobService.Observer {
     private long mNextIdleCheckTime;
     @Nullable
     private JobService.Job mScheduleJob;
-    private boolean mIsReschedulePending;
+    // The scheduler must not create outgoing P2P connections before that time (ms).  When it is in
+    // the future, a call to scheduleOperations() is planned at that time.
+    private long mNextScheduleTime;
     private int mCurrentLimit;
+    // The operation queues for which a session-prepare request is in progress (null if there is none).
+    @Nullable
+    private List<OperationList> mPreparingOperations;
 
     ConversationServiceScheduler(@NonNull TwinlifeImpl twinlifeImpl, @NonNull ConversationServiceImpl conversationService,
                                  @NonNull ConversationServiceProvider serviceProvider, @NonNull ScheduledExecutorService executor) {
@@ -115,12 +154,13 @@ public class ConversationServiceScheduler implements JobService.Observer {
         mServiceProvider = serviceProvider;
         mJobService = twinlifeImpl.getJobService();
         mConversationService = conversationService;
+        mPeerCallService = twinlifeImpl.getPeerCallService();
         mActiveOperations = new ArrayList<>();
         mActiveConnections = new HashSet<>();
         mWaitingOperations = new TreeSet<>();
         mConversationId2Operations = new HashMap<>();
         mNextIdleCheckTime = 0;
-        mIsReschedulePending = false;
+        mNextScheduleTime = 0;
         mCurrentLimit = 0;
 
         // We want to be informed when we enter in background.
@@ -356,10 +396,19 @@ public class ConversationServiceScheduler implements JobService.Observer {
         // this would execute `scheduleOperations()` and we could try to start creating outgoing P2P
         // connections before the DELAY_AFTER_ONLINE below (we want to accept first incoming P2P).
         setScheduleJob(null);
+
+        // A session-prepare that was sent on the previous connection will not be answered.
+        synchronized (this) {
+            mPreparingOperations = null;
+        }
         prepareOperationsBeforeSchedule();
         if (mJobService.isForeground()) {
             scheduleOperations();
         } else {
+            synchronized (this) {
+                deferSchedule(System.currentTimeMillis(), DELAY_AFTER_ONLINE, true);
+            }
+
             // When we are in background and get the connection, there is a great chance that we are
             // awaken due to a push and we can receive an incoming P2P connection.
             // It's best to process them before trying to create outgoing P2P connections.  The goal is
@@ -447,13 +496,13 @@ public class ConversationServiceScheduler implements JobService.Observer {
 
             canExecute = conversationImpl.getConnection() != null;
             if (!canExecute && conversationImpl.hasPeer() && mConversationService.isTwinlifeOnline()) {
+                final long now = System.currentTimeMillis();
                 canExecute = mActiveOperations.size() < limit
-                    && (operations.getDeadline() == 0 || operations.getDeadline() < System.currentTimeMillis());
+                    && (operations.getDeadline() == 0 || operations.getDeadline() < now);
 
                 // Check if we must trigger the scheduler for other pending operations.
-                if (!canExecute && !mIsReschedulePending && !mWaitingOperations.isEmpty()) {
-                    mIsReschedulePending = true;
-                    needReschedule = true;
+                if (!canExecute && !mWaitingOperations.isEmpty()) {
+                    needReschedule = deferSchedule(now, DELAY_SCHEDULE_PENDING, false);
                 }
             }
         }
@@ -466,7 +515,7 @@ public class ConversationServiceScheduler implements JobService.Observer {
             mConversationService.executeOperation(conversationImpl);
 
         } else if (needReschedule) {
-            mExecutor.schedule(this::scheduleOperations, 100, TimeUnit.MILLISECONDS);
+            mExecutor.schedule(this::scheduleOperations, DELAY_SCHEDULE_PENDING, TimeUnit.MILLISECONDS);
         }
     }
 
@@ -484,6 +533,8 @@ public class ConversationServiceScheduler implements JobService.Observer {
         int active;
         int pending;
         int nbConnections;
+        List<OperationList> prepareList = null;
+        List<SessionTarget> targets = null;
 
         // Look at the pending operations and get the closest deadline.
         long now = System.currentTimeMillis();
@@ -491,7 +542,8 @@ public class ConversationServiceScheduler implements JobService.Observer {
         long idleDelay = Long.MAX_VALUE;
         long nextDelay = Long.MAX_VALUE;
         synchronized (this) {
-            mIsReschedulePending = false;
+            // Outgoing P2P connections must not be created before the next schedule time.
+            final boolean isDeferred = now < mNextScheduleTime;
 
             Iterator<OperationList> pendingIterator = mWaitingOperations.iterator();
 
@@ -507,11 +559,27 @@ public class ConversationServiceScheduler implements JobService.Observer {
                         mConversationService.executeFirstOperation(conversationImpl, firstOperation);
                     }
                 }
-                while (active + scheduled < limit && pendingIterator.hasNext()) {
+
+                // Look at the waiting conversations when we can create P2P connections and there is no
+                // session-prepare in progress (the scheduler is called again when we get the response).
+                final boolean canPrepare = !isDeferred && mPreparingOperations == null;
+                while (canPrepare && active + scheduled < limit && pendingIterator.hasNext()) {
                     final OperationList operations = pendingIterator.next();
                     final ConversationImpl conversationImpl = operations.getConversation();
 
                     if (conversationImpl == null) {
+                        continue;
+                    }
+
+                    if (!conversationImpl.hasPeer()) {
+                        continue;
+                    }
+
+                    if (conversationImpl.getConnection() != null) {
+                        // A P2P connection exists for the conversation: no need to ask the server.
+                        mExecutor.schedule(() -> mConversationService.executeOperationInternal(conversationImpl),
+                                scheduled * (long) DELAY_BETWEEN_CONNECT, TimeUnit.MILLISECONDS);
+                        scheduled++;
                         continue;
                     }
 
@@ -520,11 +588,20 @@ public class ConversationServiceScheduler implements JobService.Observer {
                         break;
                     }
 
-                    if (conversationImpl.hasPeer()) {
-                        mExecutor.schedule(() -> mConversationService.executeOperationInternal(conversationImpl),
-                                scheduled * 50L, TimeUnit.MILLISECONDS);
-                        scheduled++;
+                    // A P2P connection is required: ask the server whether the peer can be reached.
+                    // We can check more conversations than the limit: it is enforced when we get the response.
+                    if (prepareList == null) {
+                        prepareList = new ArrayList<>();
+                        targets = new ArrayList<>();
+                    } else if (prepareList.size() >= MAX_SESSION_PREPARE_CONVERSATIONS) {
+                        break;
                     }
+                    prepareList.add(operations);
+                    targets.add(new SessionTarget(conversationImpl.getTwincodeOutboundId(),
+                            conversationImpl.getPeerTwincodeOutboundId()));
+                }
+                if (prepareList != null) {
+                    mPreparingOperations = prepareList;
                 }
             } else if (pendingIterator.hasNext()) {
                 final OperationList operations = pendingIterator.next();
@@ -535,6 +612,11 @@ public class ConversationServiceScheduler implements JobService.Observer {
                 if (deadline == 0) {
                     deadline = now;
                 }
+            }
+
+            // We were called too early: make sure the scheduler runs again at the next schedule time.
+            if (isDeferred && pending > 0 && (deadline == 0 || mNextScheduleTime < deadline)) {
+                deadline = mNextScheduleTime;
             }
 
             if (mNextIdleCheckTime > 0) {
@@ -552,6 +634,7 @@ public class ConversationServiceScheduler implements JobService.Observer {
                 Log.i(LOG_TAG, "no operations in queue deadline=" + deadline + " nextDelay=" + nextDelay);
             } else {
                 Log.i(LOG_TAG, "scheduleOperations connections=" + nbConnections + " active=" + active + " scheduled=" + scheduled
+                        + " preparing=" + (prepareList == null ? 0 : prepareList.size())
                         + " pending=" + pending + " limit=" + limit + " deadline=" + deadline + " nextDelay=" + nextDelay + " isOnline=" + isOnline);
             }
         }
@@ -561,6 +644,202 @@ public class ConversationServiceScheduler implements JobService.Observer {
         } else {
             setScheduleJob(null);
         }
+
+        // Ask the server the priority of the peers before creating the P2P connections.
+        if (prepareList != null) {
+            final List<OperationList> preparingOperations = prepareList;
+
+            mPeerCallService.sessionPrepare(targets, (ErrorCode errorCode, List<SessionPriority> priorities) ->
+                    onSessionPrepare(preparingOperations, errorCode, priorities));
+        }
+    }
+
+    /**
+     * Response received from the server after the session-prepare: create the P2P connections for the
+     * conversations whose peer has a positive priority, starting with the highest priority and without
+     * exceeding the limit of active P2P connections.  The conversations whose peer cannot be awakened are
+     * put back in the waiting queue with a new deadline and the peer is asked to synchronize.
+     * The conversations whose peer twincode is not valid are deleted as for a REVOKED termination.
+     *
+     * @param preparingOperations the operation queues that were checked by the session-prepare.
+     * @param errorCode the error code returned by the server.
+     * @param priorities the list of peer twincodes with their priority.
+     */
+    private void onSessionPrepare(@NonNull List<OperationList> preparingOperations, @NonNull ErrorCode errorCode,
+                                  @Nullable List<SessionPriority> priorities) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "onSessionPrepare: errorCode=" + errorCode + " priorities=" + priorities);
+        }
+
+        final int limit = getActiveConversationLimit();
+        final long now = System.currentTimeMillis();
+        final List<ConversationImpl> startList = new ArrayList<>();
+        List<ConversationImpl> revokedList = null;
+        List<ConversationImpl> synchronizeList = null;
+        int unreachable = 0;
+        long delay;
+        boolean needReschedule = false;
+        synchronized (this) {
+            // Ignore the response of an old request (re-connection or sign out in the middle).
+            if (mPreparingOperations != preparingOperations) {
+
+                return;
+            }
+            mPreparingOperations = null;
+
+            // We are disconnected: ignore and wait for the re-connection to schedule the operations again.
+            // If we are still connected, the request has timed out and we must try again later.
+            if (errorCode == ErrorCode.TWINLIFE_OFFLINE) {
+                if (mConversationService.isTwinlifeOnline()) {
+                    mExecutor.schedule(this::scheduleOperations, SESSION_PREPARE_RETRY_DELAY, TimeUnit.MILLISECONDS);
+                }
+
+                return;
+            }
+
+            // Keep the highest priority for each peer twincode.  If the server failed to handle the request,
+            // there is no priority and we proceed as if every peer can be reached.
+            final Map<UUID, Integer> peerPriorities;
+            if (errorCode == ErrorCode.SUCCESS && priorities != null) {
+                peerPriorities = new HashMap<>();
+                for (SessionPriority priority : priorities) {
+                    final Integer current = peerPriorities.get(priority.peerTwincodeOutboundId);
+                    if (current == null || current < priority.priority) {
+                        peerPriorities.put(priority.peerTwincodeOutboundId, priority.priority);
+                    }
+                }
+            } else {
+                peerPriorities = null;
+            }
+
+            final List<Pair<Integer, ConversationImpl>> candidates = new ArrayList<>();
+            for (OperationList operations : preparingOperations) {
+                final ConversationImpl conversationImpl = operations.getConversation();
+
+                // The conversation was removed or it became active while we were waiting for the server.
+                if (conversationImpl == null || !mWaitingOperations.contains(operations)) {
+                    continue;
+                }
+
+                final int priority;
+                if (peerPriorities == null) {
+                    priority = 1;
+                } else {
+                    final Integer value = peerPriorities.get(conversationImpl.getPeerTwincodeOutboundId());
+                    priority = value == null ? 0 : value;
+                }
+                if (priority > 0) {
+                    candidates.add(new Pair<>(priority, conversationImpl));
+                    continue;
+                }
+
+                // The peer twincode is not valid: the conversation is deleted as for a REVOKED termination.
+                if (priority == PRIORITY_REVOKED) {
+                    if (revokedList == null) {
+                        revokedList = new ArrayList<>();
+                    }
+                    revokedList.add(conversationImpl);
+                    continue;
+                }
+
+                // The peer is not connected and it cannot be awakened: don't create the P2P connection and try
+                // again later with the highest retry delay as for a GONE termination.
+                // The list must be removed from the waiting queue to change its deadline.
+                mWaitingOperations.remove(operations);
+                conversationImpl.nextDelay(TerminateReason.NO_WAKEUP);
+                operations.setDeadline(now + conversationImpl.getDelay());
+                mWaitingOperations.add(operations);
+                unreachable++;
+
+                // Ask the peer to synchronize as we do when the P2P connection is closed, unless the
+                // first operation is already a synchronize (see OperationList.resetOperations()).
+                final Operation firstOperation = operations.getFirstOperation();
+                if (firstOperation != null && firstOperation.getType() != Operation.Type.SYNCHRONIZE_CONVERSATION) {
+                    if (synchronizeList == null) {
+                        synchronizeList = new ArrayList<>();
+                    }
+                    synchronizeList.add(conversationImpl);
+                }
+            }
+
+            // Highest priority first (the sort is stable: the waiting order is kept for a same priority).
+            Collections.sort(candidates, (Pair<Integer, ConversationImpl> c1, Pair<Integer, ConversationImpl> c2)
+                    -> Integer.compare(c2.first, c1.first));
+
+            // Do not create more P2P connections than the limit: the remaining conversations stay in the
+            // waiting queue and they are scheduled again when a P2P connection is closed.
+            final int active = mActiveOperations.size();
+            for (Pair<Integer, ConversationImpl> candidate : candidates) {
+                if (active + startList.size() >= limit) {
+                    break;
+                }
+                startList.add(candidate.second);
+            }
+
+            // A P2P connection was closed while we were waiting for the server: the outgoing P2P
+            // connections must not be created before the next schedule time.
+            delay = now < mNextScheduleTime ? mNextScheduleTime - now : 0;
+
+            // Run the scheduler again once the P2P connections are started to setup the job for the new
+            // deadlines or to check the next waiting conversations when the limit is not reached.
+            if ((!startList.isEmpty() || unreachable > 0 || active < limit) && !mWaitingOperations.isEmpty()) {
+                final long scheduleDelay = delay + startList.size() * (long) DELAY_BETWEEN_CONNECT + DELAY_BEFORE_SCHEDULE;
+                needReschedule = deferSchedule(now, scheduleDelay, true);
+            }
+        }
+
+        if (INFO) {
+            Log.i(LOG_TAG, "onSessionPrepare errorCode=" + errorCode + " prepared=" + preparingOperations.size()
+                    + " start=" + startList.size() + " unreachable=" + unreachable
+                    + " revoked=" + (revokedList == null ? 0 : revokedList.size()) + " limit=" + limit);
+        }
+
+        // Delete the revoked conversations and ask the peers that cannot be awakened to synchronize
+        // (from the conversation executor to release the thread that received the response).
+        if (revokedList != null) {
+            for (ConversationImpl conversationImpl : revokedList) {
+                mExecutor.execute(() -> mConversationService.revokeConversation(conversationImpl));
+            }
+        }
+        if (synchronizeList != null) {
+            for (ConversationImpl conversationImpl : synchronizeList) {
+                mExecutor.execute(() -> mConversationService.askConversationSynchronize(conversationImpl));
+            }
+        }
+
+        for (ConversationImpl conversationImpl : startList) {
+            mExecutor.schedule(() -> mConversationService.executeOperationInternal(conversationImpl),
+                    delay, TimeUnit.MILLISECONDS);
+            delay += DELAY_BETWEEN_CONNECT;
+        }
+        if (needReschedule) {
+            mExecutor.schedule(this::scheduleOperations, delay + DELAY_BEFORE_SCHEDULE, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    /**
+     * Set the next schedule time before which the scheduler must not create outgoing P2P connections.
+     * This method must be called with the scheduler lock.  When it returns true, the caller must
+     * call scheduleOperations() after the given delay.
+     *
+     * @param now the current time in ms.
+     * @param delay the delay in ms to wait before the scheduler can create outgoing P2P connections.
+     * @param extend when true, a next schedule time which is in the future is moved if it is before
+     *               the new delay.  When false, it is kept since the scheduler will already be called.
+     * @return true if the next schedule time was changed.
+     */
+    private boolean deferSchedule(long now, long delay, boolean extend) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "deferSchedule: now=" + now + " delay=" + delay + " extend=" + extend);
+        }
+
+        final long time = now + delay;
+        if (now < mNextScheduleTime && (!extend || time <= mNextScheduleTime)) {
+
+            return false;
+        }
+        mNextScheduleTime = time;
+        return true;
     }
 
     /**
@@ -817,11 +1096,9 @@ public class ConversationServiceScheduler implements JobService.Observer {
 
             // P2P connection is opened, setup the IDLE timer for the first opened connection.
             if (state == State.OPEN && mNextIdleCheckTime == 0) {
-                mNextIdleCheckTime = System.currentTimeMillis() + IDLE_FIRST_CHECK_DELAY;
-                if (!mIsReschedulePending) {
-                    needScheduleUpdate = true;
-                    mIsReschedulePending = true;
-                }
+                final long now = System.currentTimeMillis();
+                mNextIdleCheckTime = now + IDLE_FIRST_CHECK_DELAY;
+                needScheduleUpdate = deferSchedule(now, DELAY_BEFORE_SCHEDULE, true);
             }
         }
         if (needScheduleUpdate) {
@@ -852,7 +1129,7 @@ public class ConversationServiceScheduler implements JobService.Observer {
         final ConversationImpl conversationImpl = connection.getConversation();
         final DatabaseIdentifier conversationId = conversationImpl.getDatabaseId();
         boolean synchronizePeerNotification = false;
-        boolean needReschedule = false;
+        final boolean needReschedule;
         synchronized (this) {
             if (!mActiveConnections.remove(connection) && INFO) {
                 Log.i(LOG_TAG, "The conversation " + conversationId + " was not active");
@@ -883,11 +1160,9 @@ public class ConversationServiceScheduler implements JobService.Observer {
                 }
             }
 
-            // Check if we must trigger the scheduler for other pending operations.
-            if (!mIsReschedulePending && !mWaitingOperations.isEmpty()) {
-                mIsReschedulePending = true;
-                needReschedule = true;
-            }
+            // The scheduler must wait before creating other outgoing P2P connections and it must then
+            // be triggered for the other pending operations.
+            needReschedule = deferSchedule(System.currentTimeMillis(), DELAY_BEFORE_SCHEDULE, true);
 
             // No active conversation, clear immediately the idle check delay to avoid a spurious schedule
             // created by scheduleOperations() for the IDLE detection check.
@@ -1342,7 +1617,8 @@ public class ConversationServiceScheduler implements JobService.Observer {
             mConversationId2Operations.clear();
             mDeferrableOperations = null;
             mNextIdleCheckTime = 0;
-            mIsReschedulePending = false;
+            mNextScheduleTime = 0;
+            mPreparingOperations = null;
         }
         setScheduleJob(null);
     }

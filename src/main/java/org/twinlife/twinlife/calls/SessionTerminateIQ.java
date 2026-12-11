@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2022-2024 twinlife SA.
+ *  Copyright (c) 2022-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -143,6 +143,10 @@ class SessionTerminateIQ extends BinaryPacketIQ {
                     encoder.writeEnum(20);
                     break;
 
+                case NO_WAKEUP:
+                    encoder.writeEnum(21);
+                    break;
+
                 case UNKNOWN:
                 default:
                     encoder.writeEnum(11);
@@ -239,6 +243,10 @@ class SessionTerminateIQ extends BinaryPacketIQ {
 
                 case 20:
                     reason = TerminateReason.NOT_ENCRYPTED;
+                    break;
+
+                case 21:
+                    reason = TerminateReason.NO_WAKEUP;
                     break;
 
                 case 11:

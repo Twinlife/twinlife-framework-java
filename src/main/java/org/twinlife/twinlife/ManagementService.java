@@ -44,14 +44,44 @@ public interface ManagementService extends BaseService<ManagementService.Service
         }
     }
 
+    /**
+     * Technical details of a push token failure, reported with the PUSH_TOKEN assertion.
+     */
+    class PushTokenFailure {
+        // Class of the innermost exception raised by the push provider.
+        @Nullable
+        public final Class<?> exceptionClass;
+        // Class of the innermost IOException of the chain when it is not the innermost exception.
+        @Nullable
+        public final Class<?> ioExceptionClass;
+        // Status code reported by the push provider (0 if none).
+        public final int providerStatus;
+        // Version code of the push provider services installed on the device (0 if unknown or missing).
+        public final int providerVersion;
+
+        public PushTokenFailure(@Nullable Class<?> exceptionClass, @Nullable Class<?> ioExceptionClass,
+                                int providerStatus, int providerVersion) {
+
+            this.exceptionClass = exceptionClass;
+            this.ioExceptionClass = ioExceptionClass;
+            this.providerStatus = providerStatus;
+            this.providerVersion = providerVersion;
+        }
+    }
+
     void setPushNotificationToken(@NonNull String pushNotificationVariant, @NonNull String pushNotificationToken);
 
     /**
      * Send an assertion to the server if the device had previously obtained a push token successfully.
+     * A transient failure is reported only when it persists: it must occur on several days
+     * without a token in between, and it is then reported once per day at most.
      * @param newPushProvider The push provider which failed to give us a token.
      * @param reason The provider specific failure code reported with the assertion.
+     * @param isTransient True if the failure is expected to be fixed by a later request.
+     * @param failure The optional details of the failure reported with the assertion.
      */
-    void handleNoPushNotificationToken(@Nullable String newPushProvider, int reason);
+    void handleNoPushNotificationToken(@Nullable String newPushProvider, int reason, boolean isTransient,
+                                       @Nullable PushTokenFailure failure);
 
     void validateConfiguration(long requestId);
 

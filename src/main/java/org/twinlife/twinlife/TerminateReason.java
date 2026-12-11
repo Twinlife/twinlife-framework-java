@@ -34,7 +34,10 @@ public enum TerminateReason {
     NO_PRIVATE_KEY,
     NO_SECRET_KEY,
     DECRYPT_ERROR,
-    ENCRYPT_ERROR;
+    ENCRYPT_ERROR,
+    // Special terminate when the session-initiate returned QUEUED_NO_PUSH.
+    // The WebRTC connection is canceled.
+    NO_WAKEUP;
 
     @Override
     @NonNull
@@ -101,6 +104,9 @@ public enum TerminateReason {
             case ENCRYPT_ERROR:
                 return "encrypt-error";
 
+            case NO_WAKEUP:
+                return "no-wakeup";
+
             case UNKNOWN:
             default:
                 return "unknown";
@@ -147,6 +153,9 @@ public enum TerminateReason {
 
             case "merge":
                 return MERGE;
+
+            case "no-wakeup":
+                return NO_WAKEUP;
 
             default:
                 return UNKNOWN;
@@ -208,6 +217,9 @@ public enum TerminateReason {
 
             case ITEM_NOT_FOUND:
                 return GONE;
+
+            case QUEUED_NO_WAKEUP:
+                return NO_WAKEUP;
 
             default:
                 return UNKNOWN;

@@ -542,8 +542,8 @@ public abstract class TwinlifeImpl implements Twinlife, ConnectionListener, Base
         mSecureRosterServiceImpl = new SecureRosterServiceImpl(this, mWebSocketConnection);
         mRepositoryServiceImpl = new RepositoryServiceImpl(this, mWebSocketConnection, twinlifeConfiguration.factories);
         mNotificationServiceImpl = new NotificationServiceImpl(this, mWebSocketConnection);
-        mConversationServiceImpl = new ConversationServiceImpl(this, mWebSocketConnection, getImageTools(), mModules);
         mPeerCallServiceImpl = new PeerCallServiceImpl(this, mWebSocketConnection);
+        mConversationServiceImpl = new ConversationServiceImpl(this, mWebSocketConnection, getImageTools(), mModules);
         mPeerConnectionServiceImpl = createPeerConnectionService(mWebSocketConnection, twinlifeConfiguration.peerConnectionServiceConfiguration);
         mAccountMigrationServiceImpl = new AccountMigrationServiceImpl(this, mWebSocketConnection);
         mBackupServiceImpl = new BackupServiceImpl(this, mWebSocketConnection);

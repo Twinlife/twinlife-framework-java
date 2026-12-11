@@ -71,6 +71,7 @@ public class PeerCallServiceImpl extends BaseServiceImpl<PeerCallService.Service
     private static final UUID SESSION_TERMINATE_SCHEMA_ID = UUID.fromString("342d4d82-d91f-437b-bcf2-a2051bd94ac1");
     private static final UUID DEVICE_RINGING_SCHEMA_ID = UUID.fromString("acd63138-bec7-402d-86d3-b82707d8b40c");
     private static final UUID SESSION_PING_SCHEMA_ID = UUID.fromString("f2cb4a52-7928-42cb-8439-248388b9a4c7");
+    private static final UUID SESSION_PREPARE_SCHEMA_ID = UUID.fromString("28bb4e40-598e-4e63-8857-1bf365df9f69");
 
     private static final UUID ON_SESSION_INITIATE_SCHEMA_ID = UUID.fromString("34469234-0f9b-48ea-88b1-f353808b6492");
     private static final UUID ON_SESSION_ACCEPT_SCHEMA_ID = UUID.fromString("39b4838a-857c-4d03-9a63-c226fab2cd01");
@@ -78,6 +79,7 @@ public class PeerCallServiceImpl extends BaseServiceImpl<PeerCallService.Service
     private static final UUID ON_SESSION_UPDATE_SCHEMA_ID = UUID.fromString("1bdb2a25-33a7-4caf-af96-b90af26a478f");
     private static final UUID ON_SESSION_TERMINATE_SCHEMA_ID = UUID.fromString("d9585220-4c8f-4a24-8e71-d7f81a4abe37");
     private static final UUID ON_SESSION_PING_SCHEMA_ID = UUID.fromString("6825a073-b8f0-469e-b283-16fb4d3d0f80");
+    private static final UUID ON_SESSION_PREPARE_SCHEMA_ID = UUID.fromString("9b13c5cb-077f-4d99-a402-fac8751d78c9");
 
     private static final BinaryPacketIQSerializer IQ_CREATE_CALL_ROOM_SERIALIZER = CreateCallRoomIQ.createSerializer(CREATE_CALL_ROOM_SCHEMA_ID, 1);
     private static final BinaryPacketIQSerializer IQ_ON_CREATE_CALL_ROOM_SERIALIZER = OnCreateCallRoomIQ.createSerializer(ON_CREATE_CALL_ROOM_SCHEMA_ID, 1);
@@ -100,6 +102,7 @@ public class PeerCallServiceImpl extends BaseServiceImpl<PeerCallService.Service
     static final BinaryPacketIQSerializer IQ_SESSION_TERMINATE_SERIALIZER = SessionTerminateIQ.createSerializer(SESSION_TERMINATE_SCHEMA_ID, 1);
     static final BinaryPacketIQSerializer IQ_SESSION_PING_SERIALIZER = SessionPingIQ.createSerializer(SESSION_PING_SCHEMA_ID, 1);
     static final BinaryPacketIQSerializer IQ_DEVICE_RINGING_SERIALIZER = DeviceRingingIQ.createSerializer(DEVICE_RINGING_SCHEMA_ID, 1);
+    private static final BinaryPacketIQSerializer IQ_SESSION_PREPARE_SERIALIZER = SessionPrepareIQ.createSerializer(SESSION_PREPARE_SCHEMA_ID, 1);
 
     private static final BinaryPacketIQSerializer IQ_ON_SESSION_INITIATE_SERIALIZER = BinaryErrorPacketIQ.createSerializer(ON_SESSION_INITIATE_SCHEMA_ID, 1);
     private static final BinaryPacketIQSerializer IQ_ON_SESSION_ACCEPT_SERIALIZER = BinaryErrorPacketIQ.createSerializer(ON_SESSION_ACCEPT_SCHEMA_ID, 1);
@@ -107,6 +110,7 @@ public class PeerCallServiceImpl extends BaseServiceImpl<PeerCallService.Service
     public static final BinaryPacketIQSerializer IQ_ON_SESSION_UPDATE_SERIALIZER = BinaryErrorPacketIQ.createSerializer(ON_SESSION_UPDATE_SCHEMA_ID, 1);
     private static final BinaryPacketIQSerializer IQ_ON_SESSION_TERMINATE_SERIALIZER = BinaryErrorPacketIQ.createSerializer(ON_SESSION_TERMINATE_SCHEMA_ID, 1);
     private static final BinaryPacketIQSerializer IQ_ON_SESSION_PING_SERIALIZER = BinaryErrorPacketIQ.createSerializer(ON_SESSION_PING_SCHEMA_ID, 1);
+    private static final BinaryPacketIQSerializer IQ_ON_SESSION_PREPARE_SERIALIZER = OnSessionPrepareIQ.createSerializer(ON_SESSION_PREPARE_SCHEMA_ID, 1);
 
     private static class PendingRequest {
     }
@@ -129,6 +133,16 @@ public class PeerCallServiceImpl extends BaseServiceImpl<PeerCallService.Service
         SessionPendingRequest(@NonNull UUID sessionId, @NonNull Consumer<Long> complete) {
 
             this.sessionId = sessionId;
+            this.complete = complete;
+        }
+    }
+
+    private static final class SessionPreparePendingRequest extends PendingRequest {
+        @NonNull
+        final Consumer<List<SessionPriority>> complete;
+
+        SessionPreparePendingRequest(@NonNull Consumer<List<SessionPriority>> complete) {
+
             this.complete = complete;
         }
     }
@@ -210,6 +224,8 @@ public class PeerCallServiceImpl extends BaseServiceImpl<PeerCallService.Service
         serializerFactory.addSerializer(IQ_ON_SESSION_TERMINATE_SERIALIZER);
         serializerFactory.addSerializer(IQ_ON_SESSION_PING_SERIALIZER);
         serializerFactory.addSerializer(IQ_DEVICE_RINGING_SERIALIZER);
+        serializerFactory.addSerializer(IQ_SESSION_PREPARE_SERIALIZER);
+        serializerFactory.addSerializer(IQ_ON_SESSION_PREPARE_SERIALIZER);
 
         // Server notifications.
         serializerFactory.addSerializer(IQ_INVITE_CALL_ROOM_SERIALIZER);
@@ -238,6 +254,7 @@ public class PeerCallServiceImpl extends BaseServiceImpl<PeerCallService.Service
         connection.addPacketListener(IQ_ON_SESSION_UPDATE_SERIALIZER, this::onAckPacket);
         connection.addPacketListener(IQ_ON_SESSION_TERMINATE_SERIALIZER, this::onAckPacket);
         connection.addPacketListener(IQ_ON_SESSION_PING_SERIALIZER, this::onAckPacket);
+        connection.addPacketListener(IQ_ON_SESSION_PREPARE_SERIALIZER, this::onSessionPrepare);
 
     }
 
@@ -500,6 +517,31 @@ public class PeerCallServiceImpl extends BaseServiceImpl<PeerCallService.Service
             offerValue |= (sdp.getKeyIndex() << SessionInitiateIQ.OFFER_ENCRYPT_SHIFT) & SessionInitiateIQ.OFFER_ENCRYPT_MASK;
         }
         return offerValue;
+    }
+
+    /**
+     * Ask the server whether a P2P connection can be made for each session target.  The server checks
+     * each twincode and returns the list of peer twincodes with a priority (see OnSessionPrepareIQ).
+     *
+     * @param targets the list of session targets composed of the identity twincode and the peer twincode.
+     * @param onComplete the completion handler executed when the server sends us its response, it receives
+     *                   the list of peer twincodes with their priority.
+     */
+    @Override
+    public void sessionPrepare(@NonNull List<SessionTarget> targets,
+                               @NonNull Consumer<List<SessionPriority>> onComplete) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "sessionPrepare targets=" + targets.size());
+        }
+
+        final long requestId = newRequestId();
+        final SessionPrepareIQ sessionPrepareIQ = new SessionPrepareIQ(IQ_SESSION_PREPARE_SERIALIZER, requestId, targets);
+
+        synchronized (mPendingRequests) {
+            mPendingRequests.put(requestId, new SessionPreparePendingRequest(onComplete));
+        }
+
+        sendDataPacket(sessionPrepareIQ, DEFAULT_REQUEST_TIMEOUT);
     }
 
     /**
@@ -1006,6 +1048,37 @@ public class PeerCallServiceImpl extends BaseServiceImpl<PeerCallService.Service
     }
 
     /**
+     * Response received after the SessionPrepare operation.
+     *
+     * @param iq the OnSessionPrepareIQ response.
+     */
+    private void onSessionPrepare(@NonNull BinaryPacketIQ iq) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "onSessionPrepare: iq=" + iq);
+        }
+
+        if (!(iq instanceof OnSessionPrepareIQ)) {
+            return;
+        }
+
+        final long requestId = iq.getRequestId();
+        receivedIQ(requestId);
+
+        // Get the pending request or terminate.
+        final PendingRequest request;
+        synchronized (mPendingRequests) {
+            request = mPendingRequests.remove(requestId);
+        }
+        if (!(request instanceof SessionPreparePendingRequest)) {
+            return;
+        }
+
+        final OnSessionPrepareIQ onSessionPrepareIQ = (OnSessionPrepareIQ) iq;
+        final SessionPreparePendingRequest sessionPreparePendingRequest = (SessionPreparePendingRequest) request;
+        sessionPreparePendingRequest.complete.onGet(ErrorCode.SUCCESS, onSessionPrepareIQ.priorities);
+    }
+
+    /**
      * Message received when a peer wants to setup a new P2P session.
      *
      * @param iq SessionInitiateIQ request.
@@ -1170,6 +1243,10 @@ public class PeerCallServiceImpl extends BaseServiceImpl<PeerCallService.Service
         } else if (request instanceof SessionPendingRequest) {
             final SessionPendingRequest sessionPendingRequest = (SessionPendingRequest) request;
             sessionPendingRequest.complete.onGet(iq.getErrorCode(), requestId);
+
+        } else if (request instanceof SessionPreparePendingRequest) {
+            final SessionPreparePendingRequest sessionPreparePendingRequest = (SessionPreparePendingRequest) request;
+            sessionPreparePendingRequest.complete.onGet(iq.getErrorCode(), null);
 
         } else {
 

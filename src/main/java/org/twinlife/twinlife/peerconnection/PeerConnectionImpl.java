@@ -2009,7 +2009,7 @@ class PeerConnectionImpl implements PeerConnection.Observer, DataChannel.Observe
             case QUEUED_NO_WAKEUP:
                 // If this is a data only P2P session and we have no wait to wakeup the peer, cancel this P2P session
                 if (!mAudioSourceOn && !mVideoSourceOn && mDataSourceOn) {
-                    terminatePeerConnectionInternal(TerminateReason.CANCEL, true);
+                    terminatePeerConnectionInternal(TerminateReason.NO_WAKEUP, true);
                 }
                 break;
 

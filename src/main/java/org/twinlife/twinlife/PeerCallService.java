@@ -20,7 +20,7 @@ import java.util.UUID;
 
 public interface PeerCallService extends BaseService<PeerCallService.ServiceObserver> {
 
-    String VERSION = "1.6.1";
+    String VERSION = "1.7.1";
 
     // Hard limit of the maximum number of members in a call room.
     int MAX_MEMBER_COUNT = 16;
@@ -46,6 +46,37 @@ public interface PeerCallService extends BaseService<PeerCallService.ServiceObse
             this.memberId = memberId;
             this.p2pSessionId = p2pSessionId;
             this.status = MemberStatus.NEW_MEMBER;
+        }
+    }
+
+    /**
+     * A P2P session target to check with sessionPrepare(): the identity twincode and the peer twincode.
+     */
+    class SessionTarget {
+        @NonNull
+        public final UUID twincodeOutboundId;
+        @NonNull
+        public final UUID peerTwincodeOutboundId;
+
+        public SessionTarget(@NonNull UUID twincodeOutboundId, @NonNull UUID peerTwincodeOutboundId) {
+
+            this.twincodeOutboundId = twincodeOutboundId;
+            this.peerTwincodeOutboundId = peerTwincodeOutboundId;
+        }
+    }
+
+    /**
+     * The priority returned by sessionPrepare() for a peer twincode.
+     */
+    class SessionPriority {
+        @NonNull
+        public final UUID peerTwincodeOutboundId;
+        public final int priority;
+
+        public SessionPriority(@NonNull UUID peerTwincodeOutboundId, int priority) {
+
+            this.peerTwincodeOutboundId = peerTwincodeOutboundId;
+            this.priority = priority;
         }
     }
 
@@ -156,6 +187,21 @@ public interface PeerCallService extends BaseService<PeerCallService.ServiceObse
      */
     @Nullable
     PeerSignalingListener setSignalingListener(@NonNull PeerSignalingListener listener);
+
+    /**
+     * Ask the server whether a P2P connection can be made for each session target.  The server checks
+     * each twincode and returns the list of peer twincodes with a priority:
+     * - a negative value indicates that the peer twincode is not valid,
+     * - zero indicates that the peer device is not connected and that it cannot be awakened,
+     * - a positive value indicates that a P2P connection can be opened, the peer twincode with
+     *   the highest priority must be served first.
+     *
+     * @param targets the list of session targets composed of the identity twincode and the peer twincode.
+     * @param onComplete the completion handler executed when the server sends us its response, it receives
+     *                   the list of peer twincodes with their priority.
+     */
+    void sessionPrepare(@NonNull List<SessionTarget> targets,
+                        @NonNull Consumer<List<SessionPriority>> onComplete);
 
     /**
      * Send the session-initiate to start a P2P connection with the peer.

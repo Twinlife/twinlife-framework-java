@@ -439,6 +439,7 @@ public class ConversationImpl extends DatabaseObjectImpl implements Conversation
             case NO_SECRET_KEY:
             case ENCRYPT_ERROR:
             case DECRYPT_ERROR:
+            case NO_WAKEUP:
                 mDelayPos = mBackoffDelays.length - 1;
                 break;
 

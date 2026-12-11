@@ -106,6 +106,14 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
     private static final String PREFERENCES_ENVIRONMENT_ID = "EnvironmentId";
     private static final String PREFERENCES_PUSH_NOTIFICATION_TOKEN = "PushNotificationToken";
     private static final String PREFERENCES_PUSH_NOTIFICATION_VARIANT = "PushNotificationVariant";
+    // Date of the last successful push token request, number of days with a failed request since then
+    // (one failure is counted per day at most) and date of the last failure which was counted.
+    private static final String PREFERENCES_PUSH_NOTIFICATION_TOKEN_DATE = "PushNotificationTokenDate";
+    private static final String PREFERENCES_PUSH_NOTIFICATION_FAILURE_COUNT = "PushNotificationFailureCount";
+    private static final String PREFERENCES_PUSH_NOTIFICATION_FAILURE_DATE = "PushNotificationFailureDate";
+    private static final long ONE_DAY = 24L * 3600L * 1000L;
+    // Number of days with a failed request before a transient push token failure is reported.
+    private static final int PUSH_NOTIFICATION_TRANSIENT_FAILURE_DAYS = 3;
 
     private static final int MAX_EVENTS = 16;
     private static final int MAX_ASSERTIONS = 16;
@@ -690,6 +698,11 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
             return;
         }
 
+        if (!pushNotificationToken.isEmpty()) {
+            // The push provider gave us a token, even if it is the one we already have.
+            updatePushNotificationTokenDate();
+        }
+
         synchronized (this) {
             if (Objects.equals(pushNotificationToken, mPushNotificationToken) && Objects.equals(pushNotificationVariant, mPushNotificationVariant)) {
 
@@ -712,17 +725,75 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
     }
 
     @Override
-    public void handleNoPushNotificationToken(@Nullable String newPushProvider, int reason) {
+    public void handleNoPushNotificationToken(@Nullable String newPushProvider, int reason, boolean isTransient,
+                                              @Nullable PushTokenFailure failure) {
         if (DEBUG) {
-            Log.d(LOG_TAG, "handleNoPushNotificationToken: newPushProvider=" + newPushProvider + " reason=" + reason);
+            Log.d(LOG_TAG, "handleNoPushNotificationToken: newPushProvider=" + newPushProvider + " reason=" + reason
+                    + " isTransient=" + isTransient + " failure=" + failure);
         }
 
         if (hasPushNotification()) {
-            // Send an assertion with the new push provider and the failure reason.
+            // Count the days with a failed request since the last token: the token is requested each time
+            // the application starts, one failure is counted per day at most.
+            final ConfigurationService.Configuration savedConfig = mTwinlifeImpl.getConfigurationService().getConfiguration(PREFERENCES);
+            final long now = System.currentTimeMillis();
+            final long failureDate = savedConfig.getLong(PREFERENCES_PUSH_NOTIFICATION_FAILURE_DATE, 0);
+            int failureCount = savedConfig.getInt(PREFERENCES_PUSH_NOTIFICATION_FAILURE_COUNT, 0);
+            final boolean isNewFailureDay = failureCount == 0 || now < failureDate || now - failureDate >= ONE_DAY;
+            if (isNewFailureDay) {
+                failureCount++;
+                savedConfig.setInt(PREFERENCES_PUSH_NOTIFICATION_FAILURE_COUNT, failureCount);
+                savedConfig.setLong(PREFERENCES_PUSH_NOTIFICATION_FAILURE_DATE, now);
+                savedConfig.save();
+            }
+
+            // A transient failure is reported when it persists, once per day: the token registered
+            // on the server is still valid and the next request is expected to succeed.
+            if (isTransient && (!isNewFailureDay || failureCount < PUSH_NOTIFICATION_TRANSIENT_FAILURE_DAYS)) {
+
+                return;
+            }
+
+            // Age of the last token (-1 if not known).
+            final long tokenDate = savedConfig.getLong(PREFERENCES_PUSH_NOTIFICATION_TOKEN_DATE, 0);
+            final long tokenDays = tokenDate <= 0 ? -1 : (now - tokenDate) / ONE_DAY;
+
+            // A null value is not reported: Void means there is no exception.
+            final Class<?> exceptionClass = failure == null ? null : failure.exceptionClass;
+            final Class<?> ioExceptionClass = failure == null ? null : failure.ioExceptionClass;
+
+            // Send an assertion with the new push provider, the failure reason and its details.
             // The previous one will be filled in by the server.
+            // New values must be added at the end: the server reports them by position.
             assertion(AndroidAssertPoint.PUSH_TOKEN, AssertPoint.create(ManagementService.class)
                     .put(pushVariantToAssertionValue(newPushProvider))
-                    .put(reason));
+                    .put(reason)
+                    .put(exceptionClass == null ? Void.class : exceptionClass)
+                    .put(ioExceptionClass == null ? Void.class : ioExceptionClass)
+                    .put(failure == null ? 0 : failure.providerStatus)
+                    .put(failureCount)
+                    .put(tokenDays)
+                    .put(failure == null ? 0 : failure.providerVersion));
+        }
+    }
+
+    /**
+     * Record that the push provider gave us a token: the failure count is cleared.
+     * The date is saved once per day at most to avoid writing the configuration each time the application starts.
+     */
+    private void updatePushNotificationTokenDate() {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "updatePushNotificationTokenDate");
+        }
+
+        final ConfigurationService.Configuration savedConfig = mTwinlifeImpl.getConfigurationService().getConfiguration(PREFERENCES);
+        final long now = System.currentTimeMillis();
+        final long tokenDate = savedConfig.getLong(PREFERENCES_PUSH_NOTIFICATION_TOKEN_DATE, 0);
+        if (savedConfig.getInt(PREFERENCES_PUSH_NOTIFICATION_FAILURE_COUNT, 0) != 0
+                || now < tokenDate || now - tokenDate >= ONE_DAY) {
+            savedConfig.setLong(PREFERENCES_PUSH_NOTIFICATION_TOKEN_DATE, now);
+            savedConfig.setInt(PREFERENCES_PUSH_NOTIFICATION_FAILURE_COUNT, 0);
+            savedConfig.save();
         }
     }
 
