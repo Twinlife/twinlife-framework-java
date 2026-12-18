@@ -934,15 +934,12 @@ public abstract class AndroidJobServiceImpl implements JobService {
             messageDelay = ALARM_MIN_DELAY;
         }
 
-        // If we have no message to send, the messageDelay is > 1h:
-        // - setup a 30mn alarm if there is no Firebase support
-        // - setup a 2h alarm if we have Firebase support.
-        if (messageDelay > 60 * 3600 * 1000) {
-            if (hasPush()) {
-                messageDelay = ALARM_PASSIVE_DELAY;
-            } else {
-                messageDelay = ALARM_ACTIVE_DELAY;
-            }
+        // Never wait more than (the message deadline is Long.MAX_VALUE when there is no message to send):
+        // - 60mn if there is no push support (we must probe the server for new messages)
+        // - 4h if we have push support
+        final long maxDelay = hasPush() ? ALARM_PASSIVE_DELAY : ALARM_ACTIVE_DELAY;
+        if (messageDelay > maxDelay) {
+            messageDelay = maxDelay;
         }
 
         long deadline = now + messageDelay;

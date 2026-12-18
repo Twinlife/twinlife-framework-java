@@ -758,6 +758,14 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
             final long tokenDate = savedConfig.getLong(PREFERENCES_PUSH_NOTIFICATION_TOKEN_DATE, 0);
             final long tokenDays = tokenDate <= 0 ? -1 : (now - tokenDate) / ONE_DAY;
 
+            // Days since the application was installed or updated (-1 if not known).  Firebase gets a new token
+            // from the network at the first start after an update, then each time its cached token is 7 days old.
+            // A failure on day 0, 7, 14... after the update is one of these round trips, while a failure on any
+            // day points to something else (a provider incident, a device that cannot get a token at all).
+            final PackageInfo packageInfo = mTwinlifeImpl.getPackageInfo();
+            final long updateTime = packageInfo == null ? 0 : packageInfo.lastUpdateTime;
+            final long updateDays = updateTime <= 0 ? -1 : (now - updateTime) / ONE_DAY;
+
             // A null value is not reported: Void means there is no exception.
             final Class<?> exceptionClass = failure == null ? null : failure.exceptionClass;
             final Class<?> ioExceptionClass = failure == null ? null : failure.ioExceptionClass;
@@ -773,7 +781,8 @@ public class ManagementServiceImpl extends BaseServiceImpl<ManagementService.Ser
                     .put(failure == null ? 0 : failure.providerStatus)
                     .put(failureCount)
                     .put(tokenDays)
-                    .put(failure == null ? 0 : failure.providerVersion));
+                    .put(failure == null ? 0 : failure.providerVersion)
+                    .put(updateDays));
         }
     }
 

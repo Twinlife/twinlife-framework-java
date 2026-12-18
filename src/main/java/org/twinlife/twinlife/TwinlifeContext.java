@@ -136,8 +136,23 @@ public interface TwinlifeContext {
     @NonNull
     Iterator<Observer> observersIterator();
 
+    /**
+     * Get the account service.  As for the other services, it must be used only after `onTwinlifeReady()`
+     * and before `stop()`: the service does not exist outside of that period.
+     *
+     * @return the account service.
+     */
     @NonNull
     AccountService getAccountService();
+
+    /**
+     * Check if the feature is subscribed.  Unlike `getAccountService()`, this operation can be called at any time
+     * and from any thread, including before `onTwinlifeReady()`.
+     *
+     * @param feature the feature name.
+     * @return true if the feature is subscribed and false if it is not or if the account service is not available yet.
+     */
+    boolean isFeatureSubscribed(@NonNull String feature);
 
     @NonNull
     ConnectivityService getConnectivityService();

@@ -1204,6 +1204,12 @@ public abstract class TwinlifeImpl implements Twinlife, ConnectionListener, Base
         return twinlifeConfiguration;
     }
 
+    /**
+     * Get the account service implementation.
+     *
+     * @return the account service or null if `configure()` has not created it yet or after `stop()`.
+     */
+    @Nullable
     public AccountServiceImpl getAccountServiceImpl() {
         if (DEBUG) {
             Log.d(LOG_TAG, "getAccountServiceImpl");

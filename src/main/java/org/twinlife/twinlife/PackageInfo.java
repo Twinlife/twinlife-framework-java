@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2019 twinlife SA.
+ *  Copyright (c) 2019-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -21,4 +21,7 @@ public class PackageInfo {
     public String packageName;
 
     public String installerName;
+
+    // Time of the last install or update of the application in milliseconds (0 if not known).
+    public long lastUpdateTime;
 }

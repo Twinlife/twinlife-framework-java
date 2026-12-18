@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2014-2025 twinlife SA.
+ *  Copyright (c) 2014-2026 twinlife SA.
  *  SPDX-License-Identifier: AGPL-3.0-only
  *
  *  Contributors:
@@ -16,6 +16,7 @@ import androidx.annotation.Nullable;
 import android.util.Log;
 
 import org.twinlife.twinlife.BaseService.ServiceStats;
+import org.twinlife.twinlife.account.AccountServiceImpl;
 import org.twinlife.twinlife.management.ManagementServiceImpl;
 import org.twinlife.twinlife.util.Utils;
 
@@ -403,6 +404,23 @@ public class TwinlifeContextImpl implements TwinlifeContext {
         }
 
         return mTwinlifeImpl.getAccountService();
+    }
+
+    @Override
+    public final boolean isFeatureSubscribed(@NonNull String feature) {
+        if (DEBUG) {
+            Log.d(LOG_TAG, "isFeatureSubscribed: feature=" + feature);
+        }
+
+        // Don't use hasTwinlife(): it is false during the database upgrade while the subscribed features are known.
+        final TwinlifeImpl twinlifeImpl = mTwinlifeImpl;
+        if (twinlifeImpl == null) {
+            return false;
+        }
+
+        // The account service is null until TwinlifeImpl.configure() creates it and after TwinlifeImpl.stop().
+        final AccountServiceImpl accountService = twinlifeImpl.getAccountServiceImpl();
+        return accountService != null && accountService.isFeatureSubscribed(feature);
     }
 
     @Override

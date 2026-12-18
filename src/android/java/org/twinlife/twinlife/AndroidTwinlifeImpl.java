@@ -384,6 +384,7 @@ public class AndroidTwinlifeImpl extends TwinlifeImpl implements Runnable {
             }
             packageInfo.packageName = info.packageName;
             packageInfo.versionName = info.versionName;
+            packageInfo.lastUpdateTime = info.lastUpdateTime;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 packageInfo.versionCode = String.valueOf(info.getLongVersionCode());
             } else {
